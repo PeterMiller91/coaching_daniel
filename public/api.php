@@ -44,7 +44,11 @@ if (!is_logged_in()) {
 
 $action = (string) ($_GET['a'] ?? '');
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-    $action === 'state' ? out(['ok' => true, 'state' => app_state()]) : fail('Unbekannte Anfrage.', 404);
+    match ($action) {
+        'state'    => out(['ok' => true, 'state' => app_state()]),
+        'calendar' => out(['ok' => true, 'calendar' => calendar_month((string) ($_GET['m'] ?? ''))]),
+        default    => fail('Unbekannte Anfrage.', 404),
+    };
 }
 if (!hash_equals($_SESSION['csrf'], (string) ($_SERVER['HTTP_X_CSRF'] ?? ''))) {
     fail('Sitzung abgelaufen. Bitte Seite neu laden.', 403);
@@ -96,21 +100,32 @@ try {
                 fail('Bitte gib der Aktion einen Namen.');
             }
             $goal = isset($in['goal_id']) && $in['goal_id'] ? (int) $in['goal_id'] : null;
-            q('INSERT INTO actions (area_id, goal_id, title, minutes, must, created_at) VALUES (?, ?, ?, ?, ?, ?)', [area_ok((int) ($in['area_id'] ?? 0)), $goal, $title, int_in($in, 'minutes', 1, 240, 10), empty($in['must']) ? 0 : 1, $now]);
+            $due = valid_date($in['due'] ?? null);
+            q('INSERT INTO actions (area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [area_ok((int) ($in['area_id'] ?? 0)), $goal, $title, int_in($in, 'minutes', 1, 240, 10), empty($in['must']) ? 0 : 1, $due, $now]);
+            $newId = insert_id();
             if (!empty($in['today'])) {
-                q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, 99)', [$day, insert_id()]);
+                q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, 99)', [$day, $newId]);
+            } else {
+                plan_if_today($newId, $due);
             }
             break;
 
         case 'action.update':
             $id = (int) ($in['id'] ?? 0);
             $a = row('SELECT * FROM actions WHERE id = ?', [$id]) ?? fail('Aktion nicht gefunden.', 404);
-            q('UPDATE actions SET title = ?, minutes = ?, must = ? WHERE id = ?', [
+            $due = array_key_exists('due', $in) ? valid_date($in['due']) : $a['due'];
+            q('UPDATE actions SET title = ?, minutes = ?, must = ?, due = ? WHERE id = ?', [
                 str_in($in, 'title') ?: $a['title'],
                 int_in($in, 'minutes', 1, 240, (int) $a['minutes']),
                 array_key_exists('must', $in) ? (empty($in['must']) ? 0 : 1) : (int) $a['must'],
+                $due,
                 $id,
             ]);
+            if ($due !== null && $due > $day) {
+                q('DELETE FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id]);
+            } else {
+                plan_if_today($id, $due);
+            }
             break;
 
         case 'action.done':
@@ -162,28 +177,46 @@ try {
                 fail('Bitte beschreibe das Ergebnis.');
             }
             $purpose = implode("\n", array_slice(array_filter(array_map('trim', explode("\n", (string) ($in['purpose'] ?? '')))), 0, 6));
-            $deadline = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($in['deadline'] ?? '')) ? $in['deadline'] : null;
+            $deadline = valid_date($in['deadline'] ?? null);
             $area = area_ok((int) ($in['area_id'] ?? 0));
             if (!empty($in['id'])) {
-                q('UPDATE goals SET area_id = ?, result = ?, purpose = ?, role = ?, deadline = ? WHERE id = ?', [$area, $result, $purpose, str_in($in, 'role', 120), $deadline, (int) $in['id']]);
+                $gid = (int) $in['id'];
+                q('UPDATE goals SET area_id = ?, result = ?, purpose = ?, role = ?, deadline = ? WHERE id = ?', [$area, $result, $purpose, str_in($in, 'role', 120), $deadline, $gid]);
+                q('UPDATE actions SET area_id = ? WHERE goal_id = ?', [$area, $gid]);
             } else {
                 q('INSERT INTO goals (area_id, result, purpose, role, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?)', [$area, $result, $purpose, str_in($in, 'role', 120), $deadline, $now]);
+                $gid = insert_id();
             }
+            foreach (array_slice((array) ($in['actions'] ?? []), 0, 10) as $s) {
+                $t = is_array($s) ? mb_substr(trim((string) ($s['title'] ?? '')), 0, 255) : '';
+                if ($t === '') {
+                    continue;
+                }
+                $due = valid_date($s['due'] ?? null);
+                q('INSERT INTO actions (area_id, goal_id, title, minutes, due, created_at) VALUES (?, ?, ?, ?, ?, ?)', [$area, $gid, $t, max(1, min(120, (int) ($s['minutes'] ?? 10))), $due, $now]);
+                plan_if_today(insert_id(), $due);
+            }
+            out(['ok' => true, 'id' => $gid, 'state' => app_state()]);
+
+        case 'goal.done':
+            q("UPDATE goals SET status = 'done', done_at = ? WHERE id = ?", [$now, (int) ($in['id'] ?? 0)]);
             break;
 
         case 'goal.plan':
             $g = row('SELECT * FROM goals WHERE id = ?', [(int) ($in['id'] ?? 0)]) ?? fail('Ziel nicht gefunden.', 404);
             $area = val('SELECT name FROM areas WHERE id = ?', [$g['area_id']]);
-            $open = (int) val("SELECT COUNT(*) FROM actions WHERE goal_id = ? AND status = 'open'", [$g['id']]);
+            $existing = array_column(rows("SELECT title FROM actions WHERE goal_id = ? AND status = 'open'", [$g['id']]), 'title');
+            $span = $g['deadline'] ? max(1, min(180, (int) round((strtotime($g['deadline']) - strtotime($day)) / 86400))) : 14;
             $data = coach_json(
                 "Plane nach der RPM-Methode (Result, Purpose, Massive Action Plan) für eine Person mit ADHS.\n"
                 . "Lebensbereich: $area\nErgebnis (Rohtext): {$g['result']}\nWarum (Rohtext): {$g['purpose']}\n"
-                . 'Frist: ' . ($g['deadline'] ?: 'keine') . "\nHeute: $day. Bereits offene Aktionen zu diesem Ziel: $open.\n\n"
+                . 'Frist: ' . ($g['deadline'] ?: 'keine') . "\nHeute: $day. Planungszeitraum: $span Tage.\n"
+                . 'Bereits geplante Aktionen (nicht wiederholen): ' . ($existing ? implode('; ', $existing) : 'keine') . "\n\n"
                 . "1. Formuliere das Ergebnis konkret und messbar (max. 14 Wörter).\n"
                 . "2. Gib 3 Gründe in der Ich-Form, emotional und persönlich, aus dem Warum abgeleitet.\n"
                 . "3. Gib eine passende Rolle (Identität, max. 5 Wörter).\n"
-                . "4. Plane die nächsten 2 Wochen als 6 bis 10 Aktionen: konkretes Verb, sichtbare Handlung, 2 bis 30 Minuten, die erste lächerlich leicht. Markiere 2 bis 3 als must (die wenigen, die am meisten bewirken).\n"
-                . 'Format: {"result":"...","purpose":["..."],"role":"...","actions":[{"title":"...","minutes":10,"must":false}]}'
+                . "4. Plane 6 bis 10 Aktionen, verteilt über den Planungszeitraum: konkretes Verb, sichtbare Handlung, 2 bis 30 Minuten, die erste lächerlich leicht und für heute (day 0). day = Tage ab heute, höchstens $span. Höchstens 2 Aktionen pro Tag. Markiere 2 bis 3 als must (die wenigen, die am meisten bewirken).\n"
+                . 'Format: {"result":"...","purpose":["..."],"role":"...","actions":[{"title":"...","minutes":10,"must":false,"day":0}]}'
             );
             q('UPDATE goals SET result = ?, purpose = ?, role = ? WHERE id = ?', [
                 mb_substr(trim((string) ($data['result'] ?? $g['result'])), 0, 255) ?: $g['result'],
@@ -195,9 +228,11 @@ try {
                 if (!is_array($s) || trim((string) ($s['title'] ?? '')) === '') {
                     continue;
                 }
-                q('INSERT INTO actions (area_id, goal_id, title, minutes, must, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
-                    $g['area_id'], $g['id'], mb_substr(trim((string) $s['title']), 0, 255), max(1, min(60, (int) ($s['minutes'] ?? 10))), empty($s['must']) ? 0 : 1, $now,
+                $due = date('Y-m-d', strtotime($day . ' +' . max(0, min($span, (int) ($s['day'] ?? 0))) . ' days'));
+                q('INSERT INTO actions (area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+                    $g['area_id'], $g['id'], mb_substr(trim((string) $s['title']), 0, 255), max(1, min(60, (int) ($s['minutes'] ?? 10))), empty($s['must']) ? 0 : 1, $due, $now,
                 ]);
+                plan_if_today(insert_id(), $due);
             }
             break;
 

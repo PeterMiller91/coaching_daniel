@@ -1,9 +1,23 @@
 {
-  "name": "Kompass Coaching",
+  "id": "./",
+  "name": "Kompass – Coaching",
   "short_name": "Kompass",
-  "start_url": "./",
+  "description": "Dein Tages-Check-in, Ziele und Coach für den Alltag mit ADHS.",
+  "lang": "de",
+  "start_url": "./#heute",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#ffffff",
-  "theme_color": "#13201c",
-  "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "assets/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Check-in", "url": "./#heute", "icons": [{ "src": "assets/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Ziele", "url": "./#ziele", "icons": [{ "src": "assets/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Kalender", "url": "./#kalender", "icons": [{ "src": "assets/icon-192.png", "sizes": "192x192" }] }
+  ]
 }

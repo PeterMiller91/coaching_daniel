@@ -85,20 +85,33 @@ function migrate(PDO $pdo): void
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS settings (k VARCHAR(64) PRIMARY KEY, v TEXT)$end");
     $ver = (int) ($pdo->query("SELECT v FROM settings WHERE k = 'schema_version'")->fetchColumn() ?: 0);
-    if ($ver >= 2) {
+    if ($ver >= 3) {
         return;
     }
-    if ($ver === 1) {
+    if ($ver < 1) {
+        migrate_v1($pdo, $id, $end);
+        $ver = 2; // v1 seeds already use the v2 routine names
+    }
+    if ($ver < 2) {
         // v2: no medication tracking. Swap the seeded routine for a daylight routine.
-        $id = $pdo->query("SELECT id FROM routines WHERE title = 'Medikament genommen'")->fetchColumn();
-        if ($id) {
-            $pdo->exec('DELETE FROM routine_log WHERE routine_id = ' . (int) $id);
-            $pdo->prepare('UPDATE routines SET title = ? WHERE id = ?')->execute(['Morgens 5 Minuten ans Tageslicht', (int) $id]);
+        $rid = $pdo->query("SELECT id FROM routines WHERE title = 'Medikament genommen'")->fetchColumn();
+        if ($rid) {
+            $pdo->exec('DELETE FROM routine_log WHERE routine_id = ' . (int) $rid);
+            $pdo->prepare('UPDATE routines SET title = ? WHERE id = ?')->execute(['Morgens 5 Minuten ans Tageslicht', (int) $rid]);
         }
-        $pdo->exec("UPDATE settings SET v = '2' WHERE k = 'schema_version'");
-        return;
     }
+    if ($ver < 3) {
+        // v3: scheduled dates for actions, achieved goals, "stay logged in" tokens.
+        $pdo->exec('ALTER TABLE actions ADD COLUMN due VARCHAR(10) NULL');
+        $pdo->exec('ALTER TABLE goals ADD COLUMN done_at VARCHAR(20) NULL');
+        $pdo->exec("CREATE TABLE IF NOT EXISTS remember_tokens (hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, created_at VARCHAR(20) NOT NULL, used_at VARCHAR(20) NOT NULL)$end");
+    }
+    $pdo->exec("DELETE FROM settings WHERE k = 'schema_version'");
+    $pdo->exec("INSERT INTO settings (k, v) VALUES ('schema_version', '3')");
+}
 
+function migrate_v1(PDO $pdo, string $id, string $end): void
+{
     $tables = [
         "CREATE TABLE IF NOT EXISTS users (id $id, password_hash VARCHAR(255) NOT NULL, created_at VARCHAR(20) NOT NULL)$end",
         "CREATE TABLE IF NOT EXISTS areas (id $id, name VARCHAR(80) NOT NULL, color VARCHAR(9) NOT NULL, weekly_target INT NOT NULL DEFAULT 5, sort INT NOT NULL DEFAULT 0)$end",
@@ -149,6 +162,4 @@ function migrate(PDO $pdo): void
         }
     }
 
-    $pdo->exec("DELETE FROM settings WHERE k = 'schema_version'");
-    $pdo->exec("INSERT INTO settings (k, v) VALUES ('schema_version', '2')");
 }

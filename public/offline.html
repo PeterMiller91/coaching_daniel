@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kompass · Offline</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 17px/1.5 system-ui, sans-serif; background: #fff; color: #13201c; padding: 24px; box-sizing: border-box; text-align: center; }
+  @media (prefers-color-scheme: dark) { body { background: #0e1513; color: #e8efec; } }
+  h1 { font-size: 24px; margin: 18px 0 8px; }
+  p { margin: 0 0 20px; max-width: 320px; }
+  button { font: inherit; font-weight: 600; padding: 12px 22px; border-radius: 10px; border: 0; background: #13201c; color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <img src="assets/icon.svg" width="64" height="64" alt="">
+  <h1>Gerade kein Internet</h1>
+  <p>Kompass braucht eine Verbindung, damit deine Daten sicher auf deinem Server bleiben. Atme kurz durch, dann nochmal.</p>
+  <button onclick="location.reload()">Nochmal versuchen</button>
+</main>
+</body>
+</html>

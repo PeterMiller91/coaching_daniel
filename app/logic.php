@@ -45,7 +45,7 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
         $progress[(int) $a['id']] = $a['progress'];
     }
 
-    $open = rows("SELECT * FROM actions WHERE status = 'open' ORDER BY must DESC, created_at ASC");
+    $open = rows("SELECT * FROM actions WHERE status = 'open' AND (due IS NULL OR due <= ?) ORDER BY must DESC, created_at ASC", [$day]);
     $picked = [];
     $used = 0;
     $areasUsed = [];
@@ -60,6 +60,13 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
         $m = row('SELECT * FROM actions WHERE id = ?', [$mustActionId]);
         if ($m) {
             $take($m);
+        }
+    }
+
+    // Actions you scheduled for today (or that are overdue) always come in.
+    foreach ($open as $a) {
+        if ($a['due'] !== null && count($picked) < 6 && !in_array((int) $a['id'], $picked, true) && !in_array((int) $a['id'], $exclude, true)) {
+            $take($a);
         }
     }
 
@@ -99,36 +106,93 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
     return $picked;
 }
 
-/** Days in a row with a check-in. Up to two missed days per week are forgiven (jokers). */
+/**
+ * Days in a row with a check-in. Up to two missed days per week are forgiven (jokers).
+ * Today does not break the streak before you checked in.
+ */
 function streak(): array
 {
-    $days = array_flip(array_column(rows('SELECT day FROM checkins ORDER BY day DESC LIMIT 400'), 'day'));
-    $t = strtotime(today());
-    if (!isset($days[today()])) {
-        $t = strtotime('-1 day', $t);
+    $days = array_flip(array_column(rows('SELECT day FROM checkins ORDER BY day'), 'day'));
+    $today = today();
+    $ws = week_start();
+    $week = [];
+    for ($i = 0; $i < 7; $i++) {
+        $d = date('Y-m-d', strtotime("$ws +$i day"));
+        $week[$d] = $d > $today ? 'future' : ($d === $today ? 'today' : 'none');
     }
-    $n = 0;
-    $jokersUsed = [];
-    for ($i = 0; $i < 400; $i++) {
-        $d = date('Y-m-d', $t);
-        $wk = week_start($d);
-        if (isset($days[$d])) {
-            $n++;
-        } elseif (($jokersUsed[$wk] ?? 0) < 2 && $n > 0) {
-            $jokersUsed[$wk] = ($jokersUsed[$wk] ?? 0) + 1;
-        } else {
-            break;
+    $cur = 0;
+    $best = 0;
+    $jokers = [];
+    if ($days) {
+        for ($t = strtotime((string) array_key_first($days)); ($d = date('Y-m-d', $t)) <= $today; $t = strtotime('+1 day', $t)) {
+            $wk = week_start($d);
+            if (isset($days[$d])) {
+                $cur++;
+                $st = 'done';
+            } elseif ($d === $today) {
+                $st = 'today';
+            } elseif ($cur > 0 && ($jokers[$wk] ?? 0) < 2) {
+                $jokers[$wk] = ($jokers[$wk] ?? 0) + 1;
+                $st = 'joker';
+            } else {
+                $cur = 0;
+                $st = 'miss';
+            }
+            $best = max($best, $cur);
+            if (isset($week[$d])) {
+                $week[$d] = $st;
+            }
         }
-        $t = strtotime('-1 day', $t);
     }
-    $thisWeek = 0;
-    $first = $days ? min(array_keys($days)) : today();
-    for ($d = max(week_start(), $first); $d < today(); $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
-        if (!isset($days[$d])) {
-            $thisWeek++;
-        }
+    return [
+        'days'        => $cur,
+        'best'        => $best,
+        'jokers_left' => max(0, 2 - ($jokers[$ws] ?? 0)),
+        'week'        => array_map(fn ($d, $st) => ['day' => $d, 's' => $st], array_keys($week), array_values($week)),
+    ];
+}
+
+/** Adds an action to today's plan when it is scheduled for today and the day is already planned. */
+function plan_if_today(int $id, ?string $due): void
+{
+    $day = today();
+    if ($due !== null && $due <= $day && val('SELECT COUNT(*) FROM checkins WHERE day = ?', [$day])
+        && !val('SELECT COUNT(*) FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id])) {
+        q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, ?)', [$day, $id, (int) val('SELECT COUNT(*) FROM day_plan WHERE day = ?', [$day])]);
     }
-    return ['days' => $n, 'jokers_left' => max(0, 2 - $thisWeek)];
+}
+
+/** Everything the calendar shows for one month. */
+function calendar_month(string $ym): array
+{
+    if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
+        $ym = date('Y-m');
+    }
+    $from = "$ym-01";
+    $to = date('Y-m-t', strtotime($from));
+    $days = [];
+    for ($t = strtotime($from); ($d = date('Y-m-d', $t)) <= $to; $t = strtotime('+1 day', $t)) {
+        $days[$d] = ['checkin' => null, 'done' => [], 'due' => [], 'routines' => 0, 'reflection' => null, 'deadlines' => []];
+    }
+    foreach (rows('SELECT day, energy, mood, sleep, must_text FROM checkins WHERE day BETWEEN ? AND ?', [$from, $to]) as $c) {
+        $days[$c['day']]['checkin'] = ['energy' => (int) $c['energy'], 'mood' => $c['mood'], 'sleep' => (float) $c['sleep'], 'must' => $c['must_text']];
+    }
+    foreach (rows("SELECT * FROM actions WHERE status = 'done' AND done_at BETWEEN ? AND ? ORDER BY done_at", ["$from 00:00:00", "$to 23:59:59"]) as $a) {
+        $days[substr($a['done_at'], 0, 10)]['done'][] = action_row($a);
+    }
+    foreach (rows("SELECT * FROM actions WHERE status = 'open' AND due BETWEEN ? AND ? ORDER BY must DESC, id", [$from, $to]) as $a) {
+        $days[$a['due']]['due'][] = action_row($a);
+    }
+    foreach (rows('SELECT day, COUNT(*) AS n FROM routine_log WHERE day BETWEEN ? AND ? GROUP BY day', [$from, $to]) as $r) {
+        $days[$r['day']]['routines'] = (int) $r['n'];
+    }
+    foreach (rows('SELECT * FROM reflections WHERE day BETWEEN ? AND ?', [$from, $to]) as $r) {
+        $days[$r['day']]['reflection'] = ['rating' => (int) $r['rating'], 'text' => $r['text']];
+    }
+    foreach (rows("SELECT id, area_id, result, deadline FROM goals WHERE status = 'active' AND deadline BETWEEN ? AND ?", [$from, $to]) as $g) {
+        $days[$g['deadline']]['deadlines'][] = ['id' => (int) $g['id'], 'area_id' => (int) $g['area_id'], 'result' => $g['result']];
+    }
+    return ['month' => $ym, 'days' => $days];
 }
 
 function action_row(array $a): array
@@ -142,6 +206,7 @@ function action_row(array $a): array
         'must'    => (bool) $a['must'],
         'status'  => $a['status'],
         'done_at' => $a['done_at'],
+        'due'     => $a['due'] ?? null,
     ];
 }
 
@@ -190,7 +255,9 @@ function app_state(): array
         'plan'        => array_map('action_row', $plan),
         'areas'       => $areas,
         'goals'       => $goals,
-        'actions'     => array_map('action_row', rows("SELECT * FROM actions WHERE status = 'open' OR done_at >= ? ORDER BY must DESC, created_at", [week_start() . ' 00:00:00'])),
+        'actions'     => array_map('action_row', rows("SELECT * FROM actions WHERE status = 'open' OR done_at >= ? OR goal_id IN (SELECT id FROM goals WHERE status = 'active') ORDER BY must DESC, created_at", [week_start() . ' 00:00:00'])),
+        'goals_done'  => array_map(fn ($g) => ['id' => (int) $g['id'], 'area_id' => (int) $g['area_id'], 'result' => $g['result'], 'done_at' => $g['done_at']], rows("SELECT * FROM goals WHERE status = 'done' ORDER BY done_at DESC LIMIT 20")),
+        'week_start'  => week_start(),
         'routines'    => $routines,
         'inbox'       => array_map(fn ($i) => ['id' => (int) $i['id'], 'text' => $i['text']], rows('SELECT * FROM inbox ORDER BY id DESC')),
         'streak'      => streak(),

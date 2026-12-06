@@ -18,8 +18,16 @@ Tages-Check-in, vier Lebensbereiche, RPM-Ziele, Fokus-Timer und ein KI-Coach (Cl
 2. `config.php` öffnen und `anthropic_api_key` eintragen.
 3. Im Hosting-Panel die Subdomain auf den Ordner **`coaching_daniel/public`** zeigen lassen.
    Geht das nicht, auf `coaching_daniel` – die `.htaccess` im Hauptordner leitet dann nach `public/` weiter und sperrt alles andere.
-4. Der Ordner `data/` muss für PHP beschreibbar sein (`chmod 775 data`). Dort liegt die SQLite-Datenbank.
+4. Der Ordner `data/` muss für PHP beschreibbar sein (`chmod 775 data`). Dort liegen die SQLite-Datenbank und die Anmelde-Sitzungen.
 5. SSL für die Subdomain aktivieren und die Seite öffnen. Beim ersten Besuch legst du dein Passwort fest.
+
+## Als App aufs Handy (PWA)
+1. Seite im Handy-Browser öffnen und einmal anmelden.
+2. Android/Chrome: Menü (⋮) → „App installieren“ (oder in Kompass unter Einstellungen → „Als App installieren“).
+   iPhone/Safari: Teilen-Symbol → „Zum Home-Bildschirm“.
+3. Du bleibst danach angemeldet (bis zu 400 Tage pro Gerät), bis du dich abmeldest.
+
+Voraussetzung: Die Seite läuft über HTTPS.
 
 ## Update
 ```bash
