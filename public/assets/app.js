@@ -106,7 +106,7 @@
   function route() {
     const [n, p] = (location.hash || '#heute').slice(1).split('/');
     const name = n === 'rueckblick' ? 'kalender' : n;
-    return { name: ['heute', 'ziele', 'kalender', 'bereiche', 'coach'].includes(name) ? name : 'heute', param: p };
+    return { name: ['heute', 'ziele', 'kalender', 'bereiche', 'coach', 'konto'].includes(name) ? name : 'heute', param: p };
   }
 
   // ---------- views: today ----------
@@ -160,7 +160,7 @@
   function vCoachCard() {
     if (!S.coach.enabled) {
       return `<section class="card coach"><div class="row"><span class="avatar">K</span><h2 style="margin:0">Dein Coach</h2></div>
-      <p style="margin:0">Der Coach ist noch nicht eingerichtet. Trag deinen API-Schlüssel in <code>config.php</code> ein, dann bekommst du hier jeden Morgen einen Impuls.</p></section>`;
+      <p style="margin:0">${coachSetupText()}</p></section>`;
     }
     const body = pending.daily ? '<p style="margin:0"><span class="spin"></span> Dein Coach denkt nach …</p>'
       : S.coach.daily ? `<p style="margin:0;white-space:pre-wrap">${esc(S.coach.daily)}</p>`
@@ -516,8 +516,7 @@
   // ---------- views: coach ----------
   function vCoach() {
     if (!S.coach.enabled) {
-      return `<header class="head"><h1>Dein Coach</h1></header><section class="card coach"><p style="margin:0">Der Coach ist noch nicht eingerichtet.</p>
-        <ol style="margin:0;padding-left:20px"><li>Hol dir einen API-Schlüssel in der Claude Console (platform.claude.com).</li><li>Trag ihn in <code>config.php</code> bei <code>anthropic_api_key</code> ein.</li><li>Führe auf dem Server einmal <code>composer install --no-dev</code> aus.</li></ol></section>`;
+      return `<header class="head"><h1>Dein Coach</h1></header><section class="card coach"><p style="margin:0">${coachSetupText()}</p></section>`;
     }
     const msgs = S.coach.chat.map((m) => `<div class="msg ${m.role === 'user' ? 'user' : 'assistant'}">${esc(m.content)}</div>`).join('');
     return `<header class="head"><div><h1>Dein Coach</h1><p class="muted" style="margin:6px 0 0">Kennt deinen Check-in, deinen Plan und deine Ziele. Ersetzt keine Ärztin und keine Therapie.</p></div></header>
@@ -525,6 +524,82 @@
       ${pending.chat ? `<div class="msg user">${esc(pending.chat)}</div><div class="msg assistant"><span class="spin"></span></div>` : ''}</div>
       <form class="composer" id="chatForm"><label for="chatIn" class="sr">Nachricht</label><textarea id="chatIn" placeholder="Schreib deinem Coach …" maxlength="2000"></textarea><button class="btn pri" ${pending.chat ? 'disabled' : ''}>Senden</button></form>
       <div class="row">${['Ich kann nicht anfangen.', 'Ich bin überfordert.', 'Was ist heute das Wichtigste?', 'Hilf mir, ein Ziel zu planen.'].map((t) => `<button class="btn sm" data-prompt="${esc(t)}">${esc(t)}</button>`).join('')}</div>`;
+  }
+
+  function coachSetupText() {
+    if (S.coach.status === 'no_vendor') {
+      return 'Der API-Schlüssel ist da. Es fehlt noch der Ordner <code>vendor/</code>: Führe auf dem Server im App-Ordner einmal <code>composer install --no-dev</code> aus, dann ist der Coach sofort aktiv.';
+    }
+    return 'Der Coach ist noch nicht eingerichtet. Trag deinen API-Schlüssel in <code>config.php</code> bei <code>anthropic_api_key</code> ein.';
+  }
+
+  // ---------- views: account ----------
+  const kmsg = (k) => pending.k && pending.k.sec === k ? `<p class="small" role="status" style="margin:0;${pending.k.err ? 'color:var(--err)' : ''}">${esc(pending.k.text)}</p>${pending.k.link ? `<div class="inline"><input readonly value="${esc(pending.k.link)}" id="linkOut" aria-label="Link"><button class="btn sm" id="copyLink" type="button">Kopieren</button></div>` : ''}` : '';
+  const toggle = (id, on, label) => `<label style="display:flex;gap:10px;align-items:center;font-weight:500;margin:0;flex:1 1 220px"><input type="checkbox" class="chk" data-pref="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+
+  function vKonto() {
+    const me = S.me, p = me.prefs, th = theme();
+    const users = S.users.map((u) => {
+      const status = !u.active ? 'deaktiviert' : u.invited ? 'eingeladen' : u.last_seen ? 'zuletzt ' + shortDate(u.last_seen.slice(0, 10)) : 'aktiv';
+      const self = u.id === me.id;
+      return `<li><span class="t"><b>${esc(u.name)}</b>${u.role === 'admin' ? ' <span class="chip" style="padding:2px 8px;font-size:12px">Admin</span>' : ''}${self ? ' <span class="muted small">(du)</span>' : ''}<br><span class="muted small">${esc(u.email || 'keine E-Mail')} · ${esc(status)}</span></span>
+        ${self ? '' : `<span class="ctl"><button class="btn sm" data-ulink="${u.id}">${u.invited ? 'Einladung' : 'Passwort-Link'}</button>
+          <button class="btn sm ghost" data-urole="${u.id}" data-to="${u.role === 'admin' ? 'user' : 'admin'}">${u.role === 'admin' ? 'Kein Admin' : 'Zum Admin'}</button>
+          <button class="btn sm ghost" data-uactive="${u.id}" data-to="${u.active ? 0 : 1}">${u.active ? 'Sperren' : 'Entsperren'}</button>
+          <button class="x" data-udel="${u.id}" aria-label="${esc(u.name)} löschen">×</button></span>`}</li>`;
+    }).join('');
+    const cron = S.mail.last_cron ? `Letzter Lauf: ${esc(S.mail.last_cron.slice(0, 16).replace('T', ' '))}` : 'Der Server-Job für E-Mails ist noch nicht eingerichtet (siehe README → E-Mails).';
+    return `<header class="head"><div><h1>Konto &amp; Einstellungen</h1><p class="muted" style="margin:6px 0 0">Angemeldet als ${esc(me.name)}${me.role === 'admin' ? ' · Admin' : ''}</p></div></header>
+      <div class="grid2">
+        <section class="card"><h2>Profil</h2><form id="meForm" class="form">
+          <div><label for="meN">Name</label><input id="meN" value="${esc(me.name)}" maxlength="80" required></div>
+          <div><label for="meE">E-Mail (für Motivations-Mails und Passwort vergessen)</label><input id="meE" type="email" value="${esc(me.email || '')}"></div>
+          <div><button class="btn pri">Speichern</button></div>${kmsg('me')}</form></section>
+
+        <section class="card stack" style="gap:12px"><h2 style="margin:0">Motivations-E-Mails</h2>
+          ${me.email ? '' : '<p class="small" style="margin:0;color:var(--acc-ink)">Trag links deine E-Mail-Adresse ein, dann kommen die Mails.</p>'}
+          <div class="row">${toggle('mail_morning', p.mail_morning, 'Morgens: Plan, Serie, Impuls')}<input type="time" data-pref="morning_time" value="${esc(p.morning_time)}" style="width:auto" aria-label="Uhrzeit morgens"></div>
+          <div class="row">${toggle('mail_evening', p.mail_evening, 'Abends: Serie retten oder Rückblick')}<input type="time" data-pref="evening_time" value="${esc(p.evening_time)}" style="width:auto" aria-label="Uhrzeit abends"></div>
+          <div class="row">${toggle('mail_weekly', p.mail_weekly, 'Sonntags 18 Uhr: Wochenrückblick')}</div>
+          <div class="inline"><select id="mailKind" aria-label="Welche Mail"><option value="morning">Morgen-Mail</option><option value="evening">Abend-Mail</option><option value="weekly">Wochenrückblick</option></select><button class="btn" id="mailTest" ${me.email ? '' : 'disabled'}>${pending.mailTest ? '<span class="spin"></span>' : 'Test senden'}</button></div>
+          ${kmsg('mail')}
+          ${me.role === 'admin' ? `<p class="muted small" style="margin:0">${cron}</p>` : ''}</section>
+
+        <section class="card stack" style="gap:12px"><h2 style="margin:0">Coach</h2>
+          ${S.coach.enabled ? '<p style="margin:0">Eingerichtet. Teste hier, ob die Verbindung steht.</p>' : `<p style="margin:0">${coachSetupText()}</p>`}
+          <div><button class="btn" id="coachTest">${pending.coachTest ? '<span class="spin"></span> Teste …' : 'Verbindung testen'}</button></div>${kmsg('coach')}</section>
+
+        <section class="card stack" style="gap:12px"><h2 style="margin:0">Darstellung &amp; App</h2>
+          <div class="seg" role="group" aria-label="Darstellung">${[['light', 'Hell'], ['system', 'Wie System'], ['dark', 'Dunkel']].map(([k, l]) => `<button type="button" data-theme-set="${k}" aria-pressed="${th === k}">${l}</button>`).join('')}</div>
+          ${standalone ? '<p style="margin:0">Kompass läuft als App. ✓</p>' : installEvt ? '<div><button class="btn pri" data-install>Als App installieren</button></div>'
+            : isIOS ? '<p class="small" style="margin:0">In Safari: Teilen-Symbol antippen, dann „Zum Home-Bildschirm“.</p>' : '<p class="small" style="margin:0">Im Browser-Menü (⋮) „App installieren“ oder „Zum Startbildschirm hinzufügen“ wählen.</p>'}</section>
+
+        <section class="card"><h2>Passwort ändern</h2><form id="pwForm" class="form">
+          <div><label for="pwC">Aktuelles Passwort</label><input id="pwC" type="password" autocomplete="current-password" required></div>
+          <div><label for="pwN">Neues Passwort (mind. 10 Zeichen)</label><input id="pwN" type="password" autocomplete="new-password" minlength="10" required></div>
+          <div><button class="btn pri">Ändern</button></div>${kmsg('pw')}</form></section>
+
+        <section class="card stack" style="gap:12px"><h2 style="margin:0">Abmelden</h2>
+          <p class="muted small" style="margin:0">Du bleibst auf diesem Gerät angemeldet, bis du dich hier abmeldest.</p>
+          <form method="post" action="./"><input type="hidden" name="csrf" value="${esc(csrf)}"><button name="do" value="logout" class="btn">Abmelden</button></form></section>
+      </div>
+      ${me.role === 'admin' ? `<section class="card"><h2>Personen</h2>
+        <p class="muted small" style="margin:-6px 0 10px">Jede Person hat eigene Ziele, Aufgaben und Check-ins. Niemand sieht die Daten der anderen.</p>
+        <ul class="list">${users}</ul>
+        <form id="inviteForm" class="form" style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+          <div class="grid2"><div><label for="iN">Name</label><input id="iN" maxlength="80" required></div><div><label for="iE">E-Mail</label><input id="iE" type="email" placeholder="für die Einladung"></div></div>
+          <div class="row"><label style="display:flex;gap:8px;align-items:center;font-weight:500;margin:0"><input type="checkbox" class="chk" id="iA"> Admin</label><button class="btn pri">Einladen</button></div>
+          ${kmsg('users')}</form></section>` : ''}`;
+  }
+
+  async function kAct(sec, action, body, okText) {
+    try {
+      const j = await api(action, body);
+      pending.k = { sec, text: j.message || okText, link: j.link || null };
+    } catch (e) {
+      pending.k = { sec, text: e.message, err: true };
+    }
+    render();
   }
 
   // ---------- render ----------
@@ -539,7 +614,9 @@
     $('#streakM').innerHTML = `${FLAME}${st.days}`;
     $('#streakM').setAttribute('aria-label', `Serie: ${tage(st.days)}`);
     const keepScroll = key === lastRoute ? window.scrollY : 0;
-    view.innerHTML = r.name === 'bereiche' ? vBereiche() : r.name === 'coach' ? vCoach() : r.name === 'kalender' ? vKalender() : r.name === 'ziele' ? vZiele(r.param) : vHeute();
+    const kl = $('#kontoLink'); if (r.name === 'konto') kl.setAttribute('aria-current', 'page'); else kl.removeAttribute('aria-current');
+    if (key !== lastRoute) pending.k = null;
+    view.innerHTML = r.name === 'konto' ? vKonto() : r.name === 'bereiche' ? vBereiche() : r.name === 'coach' ? vCoach() : r.name === 'kalender' ? vKalender() : r.name === 'ziele' ? vZiele(r.param) : vHeute();
     if (r.name === 'coach') { const c = $('#chat'); if (c) c.lastElementChild?.scrollIntoView({ block: 'end' }); }
     else window.scrollTo(0, keepScroll);
     if (cal.scroll) { cal.scroll = false; if (window.innerWidth <= 960) $('#dayCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -603,6 +680,14 @@
     else if (b.id === 'editCancel') { editGoal = null; render(); }
     else if (d.goaldone) { const r = await act('goal.done', { id: +d.goaldone }); if (r) { location.hash = 'ziele'; toast('Ziel erreicht! Nimm dir einen Moment und feier das.'); } }
     else if (d.goalarchive) { const r = await act('goal.archive', { id: +d.goalarchive }, 'Ziel archiviert.'); if (r) location.hash = 'ziele'; }
+    // account
+    else if (b.id === 'mailTest') { pending.mailTest = true; render(); await kAct('mail', 'mail.test', { kind: $('#mailKind').value }); pending.mailTest = false; render(); }
+    else if (b.id === 'coachTest') { pending.coachTest = true; render(); await kAct('coach', 'coach.test', {}); pending.coachTest = false; render(); }
+    else if (b.id === 'copyLink') { const i = $('#linkOut'); i.select(); try { await navigator.clipboard.writeText(i.value); toast('Link kopiert.'); } catch { document.execCommand('copy'); toast('Link kopiert.'); } }
+    else if (d.ulink) kAct('users', 'user.link', { id: +d.ulink });
+    else if (d.urole) kAct('users', 'user.update', { id: +d.urole, role: d.to }, 'Gespeichert.');
+    else if (d.uactive) kAct('users', 'user.update', { id: +d.uactive, active: d.to === '1' }, d.to === '1' ? 'Entsperrt.' : 'Gesperrt. Die Person ist überall abgemeldet.');
+    else if (d.udel) { const u = S.users.find((x) => x.id === +d.udel); if (u && confirm(`${u.name} und alle Daten dieser Person endgültig löschen?`)) kAct('users', 'user.delete', { id: u.id }, 'Gelöscht.'); }
     // calendar
     else if (d.day) { cal.sel = d.day; cal.scroll = true; render(); }
     else if (d.calnav !== undefined) {
@@ -622,6 +707,7 @@
     else if (d.due) act('action.update', { id: +d.due, due: t.value || null }, t.value ? `Geplant: ${dayLabel(t.value)}` : 'Datum entfernt.');
     else if (d.routine) act('routine.toggle', { id: +d.routine });
     else if (d.assign && t.value) act('inbox.assign', { id: +d.assign, area_id: +t.value }, 'Als Aktion angelegt.');
+    else if (d.pref) act('me.prefs', { [d.pref]: t.type === 'checkbox' ? t.checked : t.value }, 'Gespeichert.');
     else if (t.id === 'target') act('area.update', { id: areaSel, weekly_target: +t.value });
     else if (t.id === 'ciSleep') ci.sleep = +t.value;
     else if (t.id === 'ciArea') ci.must_area = +t.value;
@@ -664,6 +750,9 @@
     else if (f.id === 'calAdd') {
       act('action.add', { area_id: +$('#caA').value, title: $('#caT').value, minutes: +$('#caM').value, due: cal.sel }, `Geplant: ${dayLabel(cal.sel)}`);
     }
+    else if (f.id === 'meForm') kAct('me', 'me.update', { name: $('#meN').value, email: $('#meE').value }, 'Gespeichert.');
+    else if (f.id === 'pwForm') kAct('pw', 'me.password', { current: $('#pwC').value, password: $('#pwN').value }, 'Passwort geändert.');
+    else if (f.id === 'inviteForm') kAct('users', 'user.invite', { name: $('#iN').value, email: $('#iE').value, role: $('#iA').checked ? 'admin' : 'user' });
     else if (f.id === 'routForm') { const v = $('#rT').value.trim(); if (v) act('routine.add', { area_id: areaSel, title: v }); }
     else if (f.id === 'reflForm') {
       const r = await act('reflection.save', { rating: pending.rating ?? S.reflection?.rating ?? 3, text: $('#reflText').value }, 'Gespeichert. Gut gemacht heute.');
@@ -773,28 +862,15 @@
     api('inbox.add', { text: v }).then(() => { $('#fParkIn').value = ''; toast('Geparkt. Weiter im Fokus.'); }).catch((err) => toast(err.message));
   });
 
-  // ---------- settings: theme and install ----------
-  const dlg = $('#settings');
+  // ---------- theme and install ----------
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
-
+  const theme = () => store.get('kompass-theme') || 'light';
   function applyTheme(t) {
     document.documentElement.setAttribute('data-theme', t);
     const dark = t === 'dark' || (t === 'system' && mq.matches);
     $('meta[name="theme-color"]').setAttribute('content', dark ? '#0e1513' : '#ffffff');
   }
-  const theme = () => store.get('kompass-theme') || 'light';
   mq.addEventListener?.('change', () => applyTheme(theme()));
-
-  function renderSettings() {
-    dlg.querySelectorAll('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeSet === theme())));
-    const box = $('#installBox');
-    let html = '';
-    if (standalone) html = '<p style="margin:0">Kompass läuft als App. ✓</p>';
-    else if (installEvt) html = '<button class="btn pri" data-install>Als App installieren</button>';
-    else if (isIOS) html = '<p style="margin:0" class="small">In Safari: Teilen-Symbol antippen, dann „Zum Home-Bildschirm“.</p>';
-    else html = '<p style="margin:0" class="small">Im Browser-Menü (⋮) „App installieren“ oder „Zum Startbildschirm hinzufügen“ wählen.</p>';
-    box.innerHTML = `<label>App</label>${html}`;
-  }
 
   async function promptInstall() {
     if (!installEvt) return;
@@ -802,15 +878,12 @@
     const choice = await installEvt.userChoice.catch(() => null);
     installEvt = null;
     if (choice && choice.outcome === 'accepted') toast('Installiert. Du findest Kompass jetzt auf deinem Startbildschirm.');
-    render(); renderSettings();
+    render();
   }
 
   document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-settings]')) { renderSettings(); dlg.showModal(); return; }
-    if (e.target === dlg || e.target.closest('[data-close]')) { dlg.close(); return; }
     const tb = e.target.closest('[data-theme-set]');
-    if (tb) { store.set('kompass-theme', tb.dataset.themeSet); applyTheme(tb.dataset.themeSet); renderSettings(); return; }
-    if (e.target.closest('#installBox [data-install]')) promptInstall();
+    if (tb) { store.set('kompass-theme', tb.dataset.themeSet); applyTheme(tb.dataset.themeSet); render(); }
   });
 
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; render(); });

@@ -21,6 +21,34 @@ Tages-Check-in, vier Lebensbereiche, RPM-Ziele, Fokus-Timer und ein KI-Coach (Cl
 4. Der Ordner `data/` muss für PHP beschreibbar sein (`chmod 775 data`). Dort liegen die SQLite-Datenbank und die Anmelde-Sitzungen.
 5. SSL für die Subdomain aktivieren und die Seite öffnen. Beim ersten Besuch legst du dein Passwort fest.
 
+## Coach einrichten
+1. API-Schlüssel in `config.php` bei `anthropic_api_key` eintragen.
+2. Einmal `composer install --no-dev` im App-Ordner ausführen (lädt das Claude-SDK nach `vendor/`).
+3. In der App unter **Konto → Coach → Verbindung testen** prüfen. Die Meldung sagt genau, was noch fehlt.
+
+## Personen
+Wer das Konto als Erstes anlegt, ist Admin. Unter **Konto → Personen** lädst du weitere Personen ein
+(per E-Mail oder du schickst den Link selbst). Jede Person hat eigene Ziele, Aufgaben und Check-ins.
+Admins können Personen sperren, löschen und einen Link zum Zurücksetzen des Passworts erzeugen.
+Anmelden geht mit Name oder E-Mail. „Passwort vergessen?“ schickt einen Link per E-Mail.
+
+## Motivations-E-Mails
+Morgens (Plan, Serie, Impuls), abends (Serie retten oder Rückblick) und sonntags (Wochenrückblick).
+Jede Person stellt Uhrzeiten und Mails unter **Konto** ein.
+
+1. In `config.php` ein Postfach eintragen (am zuverlässigsten per SMTP):
+   ```php
+   'mail_from' => 'kompass@danielschultes.com',
+   'smtp_host' => 'mxeXXX.netcup.net',   // steht im Netcup-Kundenbereich beim Postfach
+   'smtp_user' => 'kompass@danielschultes.com',
+   'smtp_pass' => '…',
+   'cron_key'  => 'eine-lange-zufaellige-zeichenkette',
+   ```
+2. Den Job alle 15 Minuten laufen lassen. In Plesk: **Geplante Aufgaben → Aufgabe hinzufügen → URL abrufen**:
+   `https://coaching.danielschultes.com/cron.php?key=DEIN_CRON_KEY`, Zeitplan `*/15 * * * *`.
+   (Alternativ als Befehl: `php /pfad/zu/coaching_daniel/app/cron.php`.)
+3. Unter **Konto → Test senden** prüfen.
+
 ## Als App aufs Handy (PWA)
 1. Seite im Handy-Browser öffnen und einmal anmelden.
 2. Android/Chrome: Menü (⋮) → „App installieren“ (oder in Kompass unter Einstellungen → „Als App installieren“).

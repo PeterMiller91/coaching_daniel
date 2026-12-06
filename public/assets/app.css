@@ -80,6 +80,8 @@ label { display: block; font-weight: 600; font-size: 14px; margin: 0 0 4px; }
 .flame { color: var(--acc); flex: none; }
 .side-set { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px 14px; border: 0; border-radius: 10px; background: transparent; color: var(--side-mute); cursor: pointer; font-weight: 500; }
 .side-set:hover { color: var(--side-ink); background: var(--side-hi); }
+.side-set { text-decoration: none; }
+.side-set[aria-current="page"] { background: var(--side-hi); color: var(--side-ink); font-weight: 600; }
 .col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .mtop { display: none; }
 .main { padding: 32px clamp(16px, 4vw, 48px) 96px; width: 100%; max-width: 1120px; display: flex; flex-direction: column; gap: 22px; outline: none; }

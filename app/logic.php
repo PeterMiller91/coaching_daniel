@@ -18,7 +18,7 @@ function area_stats(): array
 {
     $ws = week_start() . ' 00:00:00';
     $out = [];
-    foreach (rows('SELECT * FROM areas ORDER BY sort, id') as $a) {
+    foreach (rows('SELECT * FROM areas WHERE user_id = ? ORDER BY sort, id', [uid()]) as $a) {
         $a['done_week'] = (int) val(
             "SELECT COUNT(*) FROM actions WHERE area_id = ? AND status = 'done' AND done_at >= ?",
             [$a['id'], $ws]
@@ -27,7 +27,7 @@ function area_stats(): array
             'SELECT COUNT(*) FROM routine_log l JOIN routines r ON r.id = l.routine_id WHERE r.area_id = ? AND l.day >= ?',
             [$a['id'], week_start()]
         );
-        $a['open'] = (int) val("SELECT COUNT(*) FROM actions WHERE area_id = ? AND status = 'open'", [$a['id']]);
+        $a['open'] = (int) val("SELECT COUNT(*) FROM actions WHERE area_id = ? AND status = 'open' AND (due IS NULL OR due <= ?)", [$a['id'], today()]);
         $a['progress'] = $a['weekly_target'] > 0 ? min(1, ($a['done_week'] + $a['routine_week']) / $a['weekly_target']) : 1;
         $out[] = $a;
     }
@@ -37,7 +37,7 @@ function area_stats(): array
 /** Picks up to three actions for today, fitting the check-in energy. */
 function build_plan(string $day, ?int $mustActionId = null, array $exclude = []): array
 {
-    $ci = row('SELECT * FROM checkins WHERE day = ?', [$day]);
+    $ci = row('SELECT * FROM checkins WHERE user_id = ? AND day = ?', [uid(), $day]);
     [$maxOne, $budget] = energy_limits((int) ($ci['energy'] ?? 3));
 
     $progress = [];
@@ -45,7 +45,7 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
         $progress[(int) $a['id']] = $a['progress'];
     }
 
-    $open = rows("SELECT * FROM actions WHERE status = 'open' AND (due IS NULL OR due <= ?) ORDER BY must DESC, created_at ASC", [$day]);
+    $open = rows("SELECT * FROM actions WHERE user_id = ? AND status = 'open' AND (due IS NULL OR due <= ?) ORDER BY must DESC, created_at ASC", [uid(), $day]);
     $picked = [];
     $used = 0;
     $areasUsed = [];
@@ -57,7 +57,7 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
     };
 
     if ($mustActionId) {
-        $m = row('SELECT * FROM actions WHERE id = ?', [$mustActionId]);
+        $m = row('SELECT * FROM actions WHERE id = ? AND user_id = ?', [$mustActionId, uid()]);
         if ($m) {
             $take($m);
         }
@@ -99,9 +99,9 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
         }
     }
 
-    q('DELETE FROM day_plan WHERE day = ?', [$day]);
+    q('DELETE FROM day_plan WHERE user_id = ? AND day = ?', [uid(), $day]);
     foreach ($picked as $i => $id) {
-        q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, ?)', [$day, $id, $i]);
+        q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, ?)', [uid(), $day, $id, $i]);
     }
     return $picked;
 }
@@ -112,7 +112,7 @@ function build_plan(string $day, ?int $mustActionId = null, array $exclude = [])
  */
 function streak(): array
 {
-    $days = array_flip(array_column(rows('SELECT day FROM checkins ORDER BY day'), 'day'));
+    $days = array_flip(array_column(rows('SELECT day FROM checkins WHERE user_id = ? ORDER BY day', [uid()]), 'day'));
     $today = today();
     $ws = week_start();
     $week = [];
@@ -156,9 +156,9 @@ function streak(): array
 function plan_if_today(int $id, ?string $due): void
 {
     $day = today();
-    if ($due !== null && $due <= $day && val('SELECT COUNT(*) FROM checkins WHERE day = ?', [$day])
+    if ($due !== null && $due <= $day && val('SELECT COUNT(*) FROM checkins WHERE user_id = ? AND day = ?', [uid(), $day])
         && !val('SELECT COUNT(*) FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id])) {
-        q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, ?)', [$day, $id, (int) val('SELECT COUNT(*) FROM day_plan WHERE day = ?', [$day])]);
+        q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, ?)', [uid(), $day, $id, (int) val('SELECT COUNT(*) FROM day_plan WHERE user_id = ? AND day = ?', [uid(), $day])]);
     }
 }
 
@@ -174,22 +174,22 @@ function calendar_month(string $ym): array
     for ($t = strtotime($from); ($d = date('Y-m-d', $t)) <= $to; $t = strtotime('+1 day', $t)) {
         $days[$d] = ['checkin' => null, 'done' => [], 'due' => [], 'routines' => 0, 'reflection' => null, 'deadlines' => []];
     }
-    foreach (rows('SELECT day, energy, mood, sleep, must_text FROM checkins WHERE day BETWEEN ? AND ?', [$from, $to]) as $c) {
+    foreach (rows('SELECT day, energy, mood, sleep, must_text FROM checkins WHERE user_id = ? AND day BETWEEN ? AND ?', [uid(), $from, $to]) as $c) {
         $days[$c['day']]['checkin'] = ['energy' => (int) $c['energy'], 'mood' => $c['mood'], 'sleep' => (float) $c['sleep'], 'must' => $c['must_text']];
     }
-    foreach (rows("SELECT * FROM actions WHERE status = 'done' AND done_at BETWEEN ? AND ? ORDER BY done_at", ["$from 00:00:00", "$to 23:59:59"]) as $a) {
+    foreach (rows("SELECT * FROM actions WHERE user_id = ? AND status = 'done' AND done_at BETWEEN ? AND ? ORDER BY done_at", [uid(), "$from 00:00:00", "$to 23:59:59"]) as $a) {
         $days[substr($a['done_at'], 0, 10)]['done'][] = action_row($a);
     }
-    foreach (rows("SELECT * FROM actions WHERE status = 'open' AND due BETWEEN ? AND ? ORDER BY must DESC, id", [$from, $to]) as $a) {
+    foreach (rows("SELECT * FROM actions WHERE user_id = ? AND status = 'open' AND due BETWEEN ? AND ? ORDER BY must DESC, id", [uid(), $from, $to]) as $a) {
         $days[$a['due']]['due'][] = action_row($a);
     }
-    foreach (rows('SELECT day, COUNT(*) AS n FROM routine_log WHERE day BETWEEN ? AND ? GROUP BY day', [$from, $to]) as $r) {
+    foreach (rows('SELECT l.day, COUNT(*) AS n FROM routine_log l JOIN routines r ON r.id = l.routine_id WHERE r.user_id = ? AND l.day BETWEEN ? AND ? GROUP BY l.day', [uid(), $from, $to]) as $r) {
         $days[$r['day']]['routines'] = (int) $r['n'];
     }
-    foreach (rows('SELECT * FROM reflections WHERE day BETWEEN ? AND ?', [$from, $to]) as $r) {
+    foreach (rows('SELECT * FROM reflections WHERE user_id = ? AND day BETWEEN ? AND ?', [uid(), $from, $to]) as $r) {
         $days[$r['day']]['reflection'] = ['rating' => (int) $r['rating'], 'text' => $r['text']];
     }
-    foreach (rows("SELECT id, area_id, result, deadline FROM goals WHERE status = 'active' AND deadline BETWEEN ? AND ?", [$from, $to]) as $g) {
+    foreach (rows("SELECT id, area_id, result, deadline FROM goals WHERE user_id = ? AND status = 'active' AND deadline BETWEEN ? AND ?", [uid(), $from, $to]) as $g) {
         $days[$g['deadline']]['deadlines'][] = ['id' => (int) $g['id'], 'area_id' => (int) $g['area_id'], 'result' => $g['result']];
     }
     return ['month' => $ym, 'days' => $days];
@@ -214,12 +214,13 @@ function action_row(array $a): array
 function app_state(): array
 {
     $day = today();
+    $me = me();
     $plan = rows(
-        'SELECT a.* FROM day_plan p JOIN actions a ON a.id = p.action_id WHERE p.day = ? ORDER BY p.sort',
-        [$day]
+        'SELECT a.* FROM day_plan p JOIN actions a ON a.id = p.action_id WHERE p.user_id = ? AND p.day = ? ORDER BY p.sort',
+        [uid(), $day]
     );
     $goals = [];
-    foreach (rows("SELECT * FROM goals WHERE status = 'active' ORDER BY created_at") as $g) {
+    foreach (rows("SELECT * FROM goals WHERE user_id = ? AND status = 'active' ORDER BY created_at", [uid()]) as $g) {
         $g['id'] = (int) $g['id'];
         $g['area_id'] = (int) $g['area_id'];
         $g['purpose'] = array_values(array_filter(array_map('trim', explode("\n", (string) $g['purpose']))));
@@ -227,13 +228,13 @@ function app_state(): array
         $g['done'] = (int) val("SELECT COUNT(*) FROM actions WHERE goal_id = ? AND status = 'done'", [$g['id']]);
         $goals[] = $g;
     }
-    $logged = array_flip(array_map('intval', array_column(rows('SELECT routine_id FROM routine_log WHERE day = ?', [$day]), 'routine_id')));
+    $logged = array_flip(array_map('intval', array_column(rows('SELECT l.routine_id FROM routine_log l JOIN routines r ON r.id = l.routine_id WHERE r.user_id = ? AND l.day = ?', [uid(), $day]), 'routine_id')));
     $routines = array_map(fn ($r) => [
         'id'      => (int) $r['id'],
         'area_id' => (int) $r['area_id'],
         'title'   => $r['title'],
         'done'    => isset($logged[(int) $r['id']]),
-    ], rows('SELECT * FROM routines WHERE active = 1 ORDER BY area_id, sort, id'));
+    ], rows('SELECT * FROM routines WHERE user_id = ? AND active = 1 ORDER BY area_id, sort, id', [uid()]));
 
     $areas = array_map(fn ($a) => [
         'id'            => (int) $a['id'],
@@ -244,30 +245,37 @@ function app_state(): array
         'open'          => $a['open'],
     ], area_stats());
 
-    $history = rows('SELECT c.day, c.energy, c.mood, r.rating FROM checkins c LEFT JOIN reflections r ON r.day = c.day WHERE c.day >= ? ORDER BY c.day', [date('Y-m-d', strtotime('-13 days'))]);
-    $daily = row("SELECT content FROM coach_messages WHERE kind = 'daily' AND created_at >= ? ORDER BY id DESC LIMIT 1", [$day . ' 00:00:00']);
+    $history = rows('SELECT c.day, c.energy, c.mood, r.rating FROM checkins c LEFT JOIN reflections r ON r.user_id = c.user_id AND r.day = c.day WHERE c.user_id = ? AND c.day >= ? ORDER BY c.day', [uid(), date('Y-m-d', strtotime('-13 days'))]);
+    $daily = row("SELECT content FROM coach_messages WHERE user_id = ? AND kind = 'daily' AND created_at >= ? ORDER BY id DESC LIMIT 1", [uid(), $day . ' 00:00:00']);
 
     return [
         'today'       => $day,
-        'user_name'   => cfg('user_name'),
+        'user_name'   => $me['name'] ?: 'du',
+        'me'          => ['id' => (int) $me['id'], 'name' => $me['name'], 'email' => $me['email'], 'role' => $me['role'], 'prefs' => user_prefs($me)],
+        'users'       => $me['role'] === 'admin' ? array_map(fn ($u) => [
+            'id' => (int) $u['id'], 'name' => $u['name'], 'email' => $u['email'], 'role' => $u['role'], 'active' => (bool) $u['active'],
+            'invited' => $u['password_hash'] === '', 'last_seen' => $u['last_seen'],
+        ], rows('SELECT * FROM users ORDER BY id')) : [],
+        'mail'        => ['smtp' => (string) cfg('smtp_host') !== '', 'cron' => (string) cfg('cron_key') !== '', 'last_cron' => setting('last_cron')],
         'app_name'    => cfg('app_name'),
-        'checkin'     => row('SELECT * FROM checkins WHERE day = ?', [$day]),
+        'checkin'     => row('SELECT * FROM checkins WHERE user_id = ? AND day = ?', [uid(), $day]),
         'plan'        => array_map('action_row', $plan),
         'areas'       => $areas,
         'goals'       => $goals,
-        'actions'     => array_map('action_row', rows("SELECT * FROM actions WHERE status = 'open' OR done_at >= ? OR goal_id IN (SELECT id FROM goals WHERE status = 'active') ORDER BY must DESC, created_at", [week_start() . ' 00:00:00'])),
-        'goals_done'  => array_map(fn ($g) => ['id' => (int) $g['id'], 'area_id' => (int) $g['area_id'], 'result' => $g['result'], 'done_at' => $g['done_at']], rows("SELECT * FROM goals WHERE status = 'done' ORDER BY done_at DESC LIMIT 20")),
+        'actions'     => array_map('action_row', rows("SELECT * FROM actions WHERE user_id = ? AND (status = 'open' OR done_at >= ? OR goal_id IN (SELECT id FROM goals WHERE status = 'active')) ORDER BY must DESC, created_at", [uid(), week_start() . ' 00:00:00'])),
+        'goals_done'  => array_map(fn ($g) => ['id' => (int) $g['id'], 'area_id' => (int) $g['area_id'], 'result' => $g['result'], 'done_at' => $g['done_at']], rows("SELECT * FROM goals WHERE user_id = ? AND status = 'done' ORDER BY done_at DESC LIMIT 20", [uid()])),
         'week_start'  => week_start(),
         'routines'    => $routines,
-        'inbox'       => array_map(fn ($i) => ['id' => (int) $i['id'], 'text' => $i['text']], rows('SELECT * FROM inbox ORDER BY id DESC')),
+        'inbox'       => array_map(fn ($i) => ['id' => (int) $i['id'], 'text' => $i['text']], rows('SELECT * FROM inbox WHERE user_id = ? ORDER BY id DESC', [uid()])),
         'streak'      => streak(),
         'history'     => $history,
-        'reflection'  => row('SELECT * FROM reflections WHERE day = ?', [$day]),
-        'reflections' => rows('SELECT * FROM reflections WHERE text IS NOT NULL AND text <> \'\' ORDER BY day DESC LIMIT 10'),
+        'reflection'  => row('SELECT * FROM reflections WHERE user_id = ? AND day = ?', [uid(), $day]),
+        'reflections' => rows('SELECT * FROM reflections WHERE user_id = ? AND text IS NOT NULL AND text <> \'\' ORDER BY day DESC LIMIT 10', [uid()]),
         'coach'       => [
             'enabled' => coach_enabled(),
+            'status'  => coach_status(),
             'daily'   => $daily['content'] ?? null,
-            'chat'    => array_reverse(rows("SELECT role, content, created_at FROM coach_messages ORDER BY id DESC LIMIT 30")),
+            'chat'    => array_reverse(rows("SELECT role, content, created_at FROM coach_messages WHERE user_id = ? ORDER BY id DESC LIMIT 30", [uid()])),
         ],
     ];
 }

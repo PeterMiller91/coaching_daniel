@@ -13,10 +13,21 @@ $GLOBALS['CONFIG'] = (file_exists($cfgFile) ? require $cfgFile : []) + [
     'db_pass'           => null,
     'anthropic_api_key' => '',
     'model'             => 'claude-opus-5-5',
+    'base_url'          => '',
+    'cron_key'          => '',
+    'mail_from'         => '',
+    'mail_from_name'    => 'Kompass',
+    'smtp_host'         => '',
+    'smtp_port'         => 587,
+    'smtp_user'         => '',
+    'smtp_pass'         => '',
+    'smtp_secure'       => 'tls',
 ];
 date_default_timezone_set(cfg('timezone'));
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/mail.php';
 require_once __DIR__ . '/logic.php';
 require_once __DIR__ . '/coach.php';
 
@@ -131,7 +142,20 @@ function valid_date(mixed $s): ?string
 
 function is_logged_in(): bool
 {
-    return !empty($_SESSION['uid']);
+    static $ok = null;
+    if ($ok !== null) {
+        return $ok;
+    }
+    $id = (int) ($_SESSION['uid'] ?? 0);
+    if (!$id || !val('SELECT COUNT(*) FROM users WHERE id = ? AND active = 1', [$id])) {
+        unset($_SESSION['uid']);
+        return $ok = false;
+    }
+    set_uid($id);
+    if (substr((string) val('SELECT last_seen FROM users WHERE id = ?', [$id]), 0, 10) !== today()) {
+        q('UPDATE users SET last_seen = ? WHERE id = ?', [date('Y-m-d H:i:s'), $id]);
+    }
+    return $ok = true;
 }
 
 function h(?string $s): string

@@ -30,12 +30,50 @@ function int_in(array $in, string $k, int $min, int $max, int $default): int
     return max($min, min($max, $v));
 }
 
+/** Returns the row if it belongs to the current person, otherwise stops with 404. */
+function own(string $table, int $id, string $what = 'Eintrag'): array
+{
+    return row("SELECT * FROM $table WHERE id = ? AND user_id = ?", [$id, uid()]) ?? fail("$what nicht gefunden.", 404);
+}
+
 function area_ok(int $id): int
 {
-    if (!val('SELECT COUNT(*) FROM areas WHERE id = ?', [$id])) {
-        fail('Unbekannter Lebensbereich.');
-    }
+    own('areas', $id, 'Lebensbereich');
     return $id;
+}
+
+function goal_ok(mixed $id): ?int
+{
+    if (!$id) {
+        return null;
+    }
+    own('goals', (int) $id, 'Ziel');
+    return (int) $id;
+}
+
+function admin_only(): void
+{
+    if (!is_admin()) {
+        fail('Nur für Admins.', 403);
+    }
+}
+
+function invite_mail(array $u, string $link): ?string
+{
+    if (!$u['email']) {
+        return 'Keine E-Mail-Adresse hinterlegt. Schick den Link selbst weiter.';
+    }
+    $html = mail_layout('Du bist zu ' . cfg('app_name') . ' eingeladen', [
+        mail_p('Hallo ' . h($u['name']) . ','),
+        mail_p(h((string) (me()['name'] ?? '')) . ' hat dir ein Konto angelegt: Tages-Check-in, Ziele, Kalender und ein Coach für den Alltag mit ADHS.'),
+        mail_p('Leg über den Knopf dein Passwort fest. Der Link gilt 14 Tage.', 'color:#5a6a64'),
+    ], ['Passwort festlegen', $link]);
+    try {
+        send_mail($u['email'], 'Deine Einladung zu ' . cfg('app_name'), $html, mail_text($html));
+        return null;
+    } catch (RuntimeException $e) {
+        return $e->getMessage();
+    }
 }
 
 if (!is_logged_in()) {
@@ -58,61 +96,65 @@ session_write_close();
 $in = json_decode((string) file_get_contents('php://input'), true) ?: [];
 $now = date('Y-m-d H:i:s');
 $day = today();
+$me = uid();
 
 try {
     switch ($action) {
+        // ---------- day ----------
         case 'checkin.save':
             $energy = int_in($in, 'energy', 1, 5, 3);
             $mood = str_in($in, 'mood', 30);
             $sleep = max(0, min(14, (float) ($in['sleep'] ?? 7)));
             $must = str_in($in, 'must');
-            q('DELETE FROM checkins WHERE day = ?', [$day]);
-            q('INSERT INTO checkins (day, energy, mood, sleep, must_text, created_at) VALUES (?, ?, ?, ?, ?, ?)', [$day, $energy, $mood, $sleep, $must, $now]);
+            q('DELETE FROM checkins WHERE user_id = ? AND day = ?', [$me, $day]);
+            q('INSERT INTO checkins (user_id, day, energy, mood, sleep, must_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$me, $day, $energy, $mood, $sleep, $must, $now]);
             $mustId = null;
             if ($must !== '') {
                 $area = area_ok((int) ($in['must_area'] ?? 0));
-                q('INSERT INTO actions (area_id, title, minutes, must, created_at) VALUES (?, ?, ?, 1, ?)', [$area, $must, int_in($in, 'must_minutes', 2, 120, 15), $now]);
+                q('INSERT INTO actions (user_id, area_id, title, minutes, must, created_at) VALUES (?, ?, ?, ?, 1, ?)', [$me, $area, $must, int_in($in, 'must_minutes', 2, 120, 15), $now]);
                 $mustId = insert_id();
             }
             build_plan($day, $mustId);
             break;
 
         case 'plan.regen':
-            $current = array_map('intval', array_column(rows('SELECT action_id FROM day_plan WHERE day = ?', [$day]), 'action_id'));
-            $keep = array_map('intval', array_column(rows("SELECT a.id FROM actions a WHERE a.id IN (" . (implode(',', $current) ?: '0') . ") AND a.status = 'done'"), 'id'));
+            $current = array_map('intval', array_column(rows('SELECT action_id FROM day_plan WHERE user_id = ? AND day = ?', [$me, $day]), 'action_id'));
+            $keep = array_map('intval', array_column(rows("SELECT id FROM actions WHERE user_id = ? AND id IN (" . (implode(',', $current) ?: '0') . ") AND status = 'done'", [$me]), 'id'));
             build_plan($day, null, array_diff($current, $keep));
             break;
 
         case 'plan.add':
-            $id = (int) ($in['id'] ?? 0);
-            if (row('SELECT id FROM actions WHERE id = ?', [$id]) && !val('SELECT COUNT(*) FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id])) {
-                q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, ?)', [$day, $id, (int) val('SELECT COUNT(*) FROM day_plan WHERE day = ?', [$day])]);
+            $id = (int) own('actions', (int) ($in['id'] ?? 0), 'Aktion')['id'];
+            if (!val('SELECT COUNT(*) FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id])) {
+                q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, ?)', [$me, $day, $id, (int) val('SELECT COUNT(*) FROM day_plan WHERE user_id = ? AND day = ?', [$me, $day])]);
             }
             break;
 
         case 'plan.remove':
-            q('DELETE FROM day_plan WHERE day = ? AND action_id = ?', [$day, (int) ($in['id'] ?? 0)]);
+            q('DELETE FROM day_plan WHERE user_id = ? AND day = ? AND action_id = ?', [$me, $day, (int) ($in['id'] ?? 0)]);
             break;
 
+        // ---------- actions ----------
         case 'action.add':
             $title = str_in($in, 'title');
             if ($title === '') {
                 fail('Bitte gib der Aktion einen Namen.');
             }
-            $goal = isset($in['goal_id']) && $in['goal_id'] ? (int) $in['goal_id'] : null;
             $due = valid_date($in['due'] ?? null);
-            q('INSERT INTO actions (area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [area_ok((int) ($in['area_id'] ?? 0)), $goal, $title, int_in($in, 'minutes', 1, 240, 10), empty($in['must']) ? 0 : 1, $due, $now]);
+            q('INSERT INTO actions (user_id, area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+                $me, area_ok((int) ($in['area_id'] ?? 0)), goal_ok($in['goal_id'] ?? null), $title, int_in($in, 'minutes', 1, 240, 10), empty($in['must']) ? 0 : 1, $due, $now,
+            ]);
             $newId = insert_id();
             if (!empty($in['today'])) {
-                q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, 99)', [$day, $newId]);
+                q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, 99)', [$me, $day, $newId]);
             } else {
                 plan_if_today($newId, $due);
             }
             break;
 
         case 'action.update':
-            $id = (int) ($in['id'] ?? 0);
-            $a = row('SELECT * FROM actions WHERE id = ?', [$id]) ?? fail('Aktion nicht gefunden.', 404);
+            $a = own('actions', (int) ($in['id'] ?? 0), 'Aktion');
+            $id = (int) $a['id'];
             $due = array_key_exists('due', $in) ? valid_date($in['due']) : $a['due'];
             q('UPDATE actions SET title = ?, minutes = ?, must = ?, due = ? WHERE id = ?', [
                 str_in($in, 'title') ?: $a['title'],
@@ -122,28 +164,29 @@ try {
                 $id,
             ]);
             if ($due !== null && $due > $day) {
-                q('DELETE FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id]);
+                q('DELETE FROM day_plan WHERE user_id = ? AND day = ? AND action_id = ?', [$me, $day, $id]);
             } else {
                 plan_if_today($id, $due);
             }
             break;
 
         case 'action.done':
-            q("UPDATE actions SET status = 'done', done_at = ? WHERE id = ?", [$now, (int) ($in['id'] ?? 0)]);
+            q("UPDATE actions SET status = 'done', done_at = ? WHERE id = ? AND user_id = ?", [$now, (int) ($in['id'] ?? 0), $me]);
             break;
 
         case 'action.undo':
-            q("UPDATE actions SET status = 'open', done_at = NULL WHERE id = ?", [(int) ($in['id'] ?? 0)]);
+            q("UPDATE actions SET status = 'open', done_at = NULL WHERE id = ? AND user_id = ?", [(int) ($in['id'] ?? 0), $me]);
             break;
 
         case 'action.delete':
-            q('DELETE FROM day_plan WHERE action_id = ?', [(int) ($in['id'] ?? 0)]);
-            q('DELETE FROM actions WHERE id = ?', [(int) ($in['id'] ?? 0)]);
+            $id = (int) own('actions', (int) ($in['id'] ?? 0), 'Aktion')['id'];
+            q('DELETE FROM day_plan WHERE action_id = ?', [$id]);
+            q('DELETE FROM actions WHERE id = ?', [$id]);
             break;
 
         case 'action.split':
-            $id = (int) ($in['id'] ?? 0);
-            $a = row('SELECT * FROM actions WHERE id = ?', [$id]) ?? fail('Aktion nicht gefunden.', 404);
+            $a = own('actions', (int) ($in['id'] ?? 0), 'Aktion');
+            $id = (int) $a['id'];
             if (coach_enabled()) {
                 $data = coach_json("Diese Aufgabe fühlt sich zu groß an: \"{$a['title']}\" ({$a['minutes']} Minuten). Zerlege sie in 2 bis 4 kleinere Schritte. Jeder beginnt mit einem konkreten Verb und dauert höchstens 10 Minuten; der erste höchstens 2 Minuten.\nFormat: {\"steps\":[{\"title\":\"...\",\"minutes\":5}]}", 'low');
                 $steps = array_slice(array_filter((array) ($data['steps'] ?? []), fn ($s) => is_array($s) && trim((string) ($s['title'] ?? '')) !== ''), 0, 4);
@@ -153,11 +196,11 @@ try {
             if (!$steps) {
                 fail('Das hat nicht geklappt. Bitte nochmal versuchen.');
             }
-            $planned = val('SELECT sort FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id]);
+            $planned = val('SELECT sort FROM day_plan WHERE user_id = ? AND day = ? AND action_id = ?', [$me, $day, $id]);
             $newIds = [];
             foreach (array_values($steps) as $s) {
-                q('INSERT INTO actions (area_id, goal_id, title, minutes, must, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
-                    $a['area_id'], $a['goal_id'], mb_substr(trim((string) $s['title']), 0, 255), max(1, min(30, (int) ($s['minutes'] ?? 5))), $a['must'], $now,
+                q('INSERT INTO actions (user_id, area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+                    $me, $a['area_id'], $a['goal_id'], mb_substr(trim((string) $s['title']), 0, 255), max(1, min(30, (int) ($s['minutes'] ?? 5))), $a['must'], $a['due'], $now,
                 ]);
                 $newIds[] = insert_id();
             }
@@ -166,11 +209,12 @@ try {
                 q('DELETE FROM actions WHERE id = ?', [$id]);
             }
             if ($planned !== null) {
-                q('DELETE FROM day_plan WHERE day = ? AND action_id = ?', [$day, $id]);
-                q('INSERT INTO day_plan (day, action_id, sort) VALUES (?, ?, ?)', [$day, $newIds[0], (int) $planned]);
+                q('DELETE FROM day_plan WHERE user_id = ? AND day = ? AND action_id = ?', [$me, $day, $id]);
+                q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, ?)', [$me, $day, $newIds[0], (int) $planned]);
             }
             out(['ok' => true, 'first' => $newIds[0], 'state' => app_state()]);
 
+        // ---------- goals ----------
         case 'goal.save':
             $result = str_in($in, 'result');
             if ($result === '') {
@@ -180,11 +224,11 @@ try {
             $deadline = valid_date($in['deadline'] ?? null);
             $area = area_ok((int) ($in['area_id'] ?? 0));
             if (!empty($in['id'])) {
-                $gid = (int) $in['id'];
+                $gid = (int) own('goals', (int) $in['id'], 'Ziel')['id'];
                 q('UPDATE goals SET area_id = ?, result = ?, purpose = ?, role = ?, deadline = ? WHERE id = ?', [$area, $result, $purpose, str_in($in, 'role', 120), $deadline, $gid]);
-                q('UPDATE actions SET area_id = ? WHERE goal_id = ?', [$area, $gid]);
+                q('UPDATE actions SET area_id = ? WHERE goal_id = ? AND user_id = ?', [$area, $gid, $me]);
             } else {
-                q('INSERT INTO goals (area_id, result, purpose, role, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?)', [$area, $result, $purpose, str_in($in, 'role', 120), $deadline, $now]);
+                q('INSERT INTO goals (user_id, area_id, result, purpose, role, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$me, $area, $result, $purpose, str_in($in, 'role', 120), $deadline, $now]);
                 $gid = insert_id();
             }
             foreach (array_slice((array) ($in['actions'] ?? []), 0, 10) as $s) {
@@ -193,17 +237,21 @@ try {
                     continue;
                 }
                 $due = valid_date($s['due'] ?? null);
-                q('INSERT INTO actions (area_id, goal_id, title, minutes, due, created_at) VALUES (?, ?, ?, ?, ?, ?)', [$area, $gid, $t, max(1, min(120, (int) ($s['minutes'] ?? 10))), $due, $now]);
+                q('INSERT INTO actions (user_id, area_id, goal_id, title, minutes, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$me, $area, $gid, $t, max(1, min(120, (int) ($s['minutes'] ?? 10))), $due, $now]);
                 plan_if_today(insert_id(), $due);
             }
             out(['ok' => true, 'id' => $gid, 'state' => app_state()]);
 
         case 'goal.done':
-            q("UPDATE goals SET status = 'done', done_at = ? WHERE id = ?", [$now, (int) ($in['id'] ?? 0)]);
+            q("UPDATE goals SET status = 'done', done_at = ? WHERE id = ? AND user_id = ?", [$now, (int) ($in['id'] ?? 0), $me]);
+            break;
+
+        case 'goal.archive':
+            q("UPDATE goals SET status = 'archived' WHERE id = ? AND user_id = ?", [(int) ($in['id'] ?? 0), $me]);
             break;
 
         case 'goal.plan':
-            $g = row('SELECT * FROM goals WHERE id = ?', [(int) ($in['id'] ?? 0)]) ?? fail('Ziel nicht gefunden.', 404);
+            $g = own('goals', (int) ($in['id'] ?? 0), 'Ziel');
             $area = val('SELECT name FROM areas WHERE id = ?', [$g['area_id']]);
             $existing = array_column(rows("SELECT title FROM actions WHERE goal_id = ? AND status = 'open'", [$g['id']]), 'title');
             $span = $g['deadline'] ? max(1, min(180, (int) round((strtotime($g['deadline']) - strtotime($day)) / 86400))) : 14;
@@ -229,27 +277,24 @@ try {
                     continue;
                 }
                 $due = date('Y-m-d', strtotime($day . ' +' . max(0, min($span, (int) ($s['day'] ?? 0))) . ' days'));
-                q('INSERT INTO actions (area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
-                    $g['area_id'], $g['id'], mb_substr(trim((string) $s['title']), 0, 255), max(1, min(60, (int) ($s['minutes'] ?? 10))), empty($s['must']) ? 0 : 1, $due, $now,
+                q('INSERT INTO actions (user_id, area_id, goal_id, title, minutes, must, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+                    $me, $g['area_id'], $g['id'], mb_substr(trim((string) $s['title']), 0, 255), max(1, min(60, (int) ($s['minutes'] ?? 10))), empty($s['must']) ? 0 : 1, $due, $now,
                 ]);
                 plan_if_today(insert_id(), $due);
             }
             break;
 
-        case 'goal.archive':
-            q("UPDATE goals SET status = 'archived' WHERE id = ?", [(int) ($in['id'] ?? 0)]);
-            break;
-
+        // ---------- routines, areas, inbox, reflection ----------
         case 'routine.add':
             $title = str_in($in, 'title', 160);
             if ($title === '') {
                 fail('Bitte gib der Routine einen Namen.');
             }
-            q('INSERT INTO routines (area_id, title, sort) VALUES (?, ?, 99)', [area_ok((int) ($in['area_id'] ?? 0)), $title]);
+            q('INSERT INTO routines (user_id, area_id, title, sort) VALUES (?, ?, ?, 99)', [$me, area_ok((int) ($in['area_id'] ?? 0)), $title]);
             break;
 
         case 'routine.toggle':
-            $rid = (int) ($in['id'] ?? 0);
+            $rid = (int) own('routines', (int) ($in['id'] ?? 0), 'Routine')['id'];
             if (val('SELECT COUNT(*) FROM routine_log WHERE routine_id = ? AND day = ?', [$rid, $day])) {
                 q('DELETE FROM routine_log WHERE routine_id = ? AND day = ?', [$rid, $day]);
             } else {
@@ -258,7 +303,7 @@ try {
             break;
 
         case 'routine.delete':
-            q('UPDATE routines SET active = 0 WHERE id = ?', [(int) ($in['id'] ?? 0)]);
+            q('UPDATE routines SET active = 0 WHERE id = ? AND user_id = ?', [(int) ($in['id'] ?? 0), $me]);
             break;
 
         case 'area.update':
@@ -269,26 +314,26 @@ try {
         case 'inbox.add':
             $t = str_in($in, 'text');
             if ($t !== '') {
-                q('INSERT INTO inbox (text, created_at) VALUES (?, ?)', [$t, $now]);
+                q('INSERT INTO inbox (user_id, text, created_at) VALUES (?, ?, ?)', [$me, $t, $now]);
             }
             break;
 
         case 'inbox.delete':
-            q('DELETE FROM inbox WHERE id = ?', [(int) ($in['id'] ?? 0)]);
+            q('DELETE FROM inbox WHERE id = ? AND user_id = ?', [(int) ($in['id'] ?? 0), $me]);
             break;
 
         case 'inbox.assign':
-            $item = row('SELECT * FROM inbox WHERE id = ?', [(int) ($in['id'] ?? 0)]) ?? fail('Notiz nicht gefunden.', 404);
-            q('INSERT INTO actions (area_id, title, minutes, created_at) VALUES (?, ?, 10, ?)', [area_ok((int) ($in['area_id'] ?? 0)), $item['text'], $now]);
+            $item = own('inbox', (int) ($in['id'] ?? 0), 'Notiz');
+            q('INSERT INTO actions (user_id, area_id, title, minutes, created_at) VALUES (?, ?, ?, 10, ?)', [$me, area_ok((int) ($in['area_id'] ?? 0)), $item['text'], $now]);
             q('DELETE FROM inbox WHERE id = ?', [$item['id']]);
             break;
 
         case 'inbox.sort':
-            $items = rows('SELECT * FROM inbox ORDER BY id');
+            $items = rows('SELECT * FROM inbox WHERE user_id = ? ORDER BY id', [$me]);
             if (!$items) {
                 break;
             }
-            $areas = rows('SELECT id, name FROM areas ORDER BY sort');
+            $areas = rows('SELECT id, name FROM areas WHERE user_id = ? ORDER BY sort', [$me]);
             $data = coach_json(
                 "Ordne jede Notiz dem passenden Lebensbereich zu und formuliere sie als konkrete Aktion (beginnt mit Verb) mit geschätzten Minuten. Wenn eine Notiz keine Aufgabe ist, nimm area_id 0.\n"
                 . 'Bereiche: ' . implode('; ', array_map(fn ($a) => "{$a['id']} = {$a['name']}", $areas)) . "\n"
@@ -297,25 +342,28 @@ try {
                 'low'
             );
             $areaIds = array_map('intval', array_column($areas, 'id'));
+            $itemText = array_column($items, 'text', 'id');
             $n = 0;
             foreach ((array) ($data['items'] ?? []) as $it) {
                 $iid = (int) ($it['id'] ?? 0);
                 $aid = (int) ($it['area_id'] ?? 0);
-                if (!in_array($aid, $areaIds, true) || !row('SELECT id FROM inbox WHERE id = ?', [$iid])) {
+                if (!in_array($aid, $areaIds, true) || !isset($itemText[$iid])) {
                     continue;
                 }
-                $title = mb_substr(trim((string) ($it['title'] ?? '')), 0, 255) ?: (string) val('SELECT text FROM inbox WHERE id = ?', [$iid]);
-                q('INSERT INTO actions (area_id, title, minutes, created_at) VALUES (?, ?, ?, ?)', [$aid, $title, max(1, min(60, (int) ($it['minutes'] ?? 10))), $now]);
+                $title = mb_substr(trim((string) ($it['title'] ?? '')), 0, 255) ?: (string) $itemText[$iid];
+                q('INSERT INTO actions (user_id, area_id, title, minutes, created_at) VALUES (?, ?, ?, ?, ?)', [$me, $aid, $title, max(1, min(60, (int) ($it['minutes'] ?? 10))), $now]);
                 q('DELETE FROM inbox WHERE id = ?', [$iid]);
+                unset($itemText[$iid]);
                 $n++;
             }
             out(['ok' => true, 'sorted' => $n, 'state' => app_state()]);
 
         case 'reflection.save':
-            q('DELETE FROM reflections WHERE day = ?', [$day]);
-            q('INSERT INTO reflections (day, rating, text) VALUES (?, ?, ?)', [$day, int_in($in, 'rating', 1, 5, 3), mb_substr(trim((string) ($in['text'] ?? '')), 0, 2000)]);
+            q('DELETE FROM reflections WHERE user_id = ? AND day = ?', [$me, $day]);
+            q('INSERT INTO reflections (user_id, day, rating, text) VALUES (?, ?, ?, ?)', [$me, $day, int_in($in, 'rating', 1, 5, 3), mb_substr(trim((string) ($in['text'] ?? '')), 0, 2000)]);
             break;
 
+        // ---------- coach ----------
         case 'coach.daily':
             coach_daily();
             break;
@@ -326,6 +374,121 @@ try {
                 fail('Schreib dem Coach eine Nachricht.');
             }
             coach_chat($t);
+            break;
+
+        case 'coach.test':
+            $reply = coach_call([['role' => 'user', 'content' => 'Antworte nur mit: Verbindung steht.']], 'low');
+            out(['ok' => true, 'message' => 'Der Coach antwortet: ' . mb_substr($reply, 0, 120)]);
+
+        // ---------- my account ----------
+        case 'me.update':
+            $name = str_in($in, 'name', 80);
+            if ($name === '') {
+                fail('Bitte gib deinen Namen an.');
+            }
+            $email = null;
+            if (str_in($in, 'email') !== '') {
+                $email = valid_email(str_in($in, 'email')) ?? fail('Die E-Mail-Adresse sieht nicht richtig aus.');
+                if (val('SELECT COUNT(*) FROM users WHERE LOWER(email) = LOWER(?) AND id <> ?', [$email, $me])) {
+                    fail('Diese E-Mail-Adresse nutzt schon jemand anderes.');
+                }
+            }
+            if (val('SELECT COUNT(*) FROM users WHERE LOWER(name) = LOWER(?) AND id <> ?', [$name, $me])) {
+                fail('Diesen Namen nutzt schon jemand anderes.');
+            }
+            q('UPDATE users SET name = ?, email = ? WHERE id = ?', [$name, $email, $me]);
+            break;
+
+        case 'me.password':
+            $u = me();
+            if (!password_verify((string) ($in['current'] ?? ''), $u['password_hash'])) {
+                fail('Das aktuelle Passwort stimmt nicht.');
+            }
+            $pw = (string) ($in['password'] ?? '');
+            if (mb_strlen($pw) < 10) {
+                fail('Das neue Passwort braucht mindestens 10 Zeichen.');
+            }
+            q('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($pw, PASSWORD_DEFAULT), $me]);
+            q('DELETE FROM remember_tokens WHERE user_id = ? AND hash <> ?', [$me, hash('sha256', (string) ($_COOKIE[REMEMBER_COOKIE] ?? ''))]);
+            out(['ok' => true, 'state' => app_state(), 'message' => 'Passwort geändert. Andere Geräte sind jetzt abgemeldet.']);
+
+        case 'me.prefs':
+            $p = user_prefs(me());
+            foreach (['mail_morning', 'mail_evening', 'mail_weekly'] as $k) {
+                if (array_key_exists($k, $in)) {
+                    $p[$k] = (bool) $in[$k];
+                }
+            }
+            foreach (['morning_time', 'evening_time'] as $k) {
+                if (isset($in[$k]) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', (string) $in[$k])) {
+                    $p[$k] = (string) $in[$k];
+                }
+            }
+            q('UPDATE users SET prefs = ? WHERE id = ?', [json_encode($p), $me]);
+            break;
+
+        case 'mail.test':
+            $u = me();
+            if (!$u['email']) {
+                fail('Trag zuerst deine E-Mail-Adresse ein.');
+            }
+            $kind = (string) ($in['kind'] ?? 'morning');
+            $m = match ($kind) {
+                'evening' => mail_evening($u) ?? ['Test: Abend-Mail', mail_layout('Abend-Mail', [mail_p('Heute wäre keine Abend-Mail nötig gewesen: Du hast eingecheckt und deinen Rückblick schon geschrieben – oder es gibt noch keine Serie zu retten.')])],
+                'weekly'  => mail_weekly($u),
+                default   => mail_morning($u),
+            };
+            send_mail($u['email'], $m[0], $m[1], mail_text($m[1]));
+            out(['ok' => true, 'message' => 'Gesendet an ' . $u['email'] . '. Schau auch im Spam-Ordner.']);
+
+        // ---------- people (admins) ----------
+        case 'user.invite':
+            admin_only();
+            $name = str_in($in, 'name', 80);
+            if ($name === '') {
+                fail('Bitte gib einen Namen an.');
+            }
+            $email = str_in($in, 'email') !== '' ? (valid_email(str_in($in, 'email')) ?? fail('Die E-Mail-Adresse sieht nicht richtig aus.')) : null;
+            if (val('SELECT COUNT(*) FROM users WHERE LOWER(name) = LOWER(?)' . ($email ? ' OR LOWER(email) = LOWER(?)' : ''), $email ? [$name, $email] : [$name])) {
+                fail('Name oder E-Mail-Adresse gibt es schon.');
+            }
+            $uid = create_user($name, $email, ($in['role'] ?? '') === 'admin' ? 'admin' : 'user', null);
+            $link = base_url() . '?invite=' . issue_token($uid, 'invite');
+            $err = invite_mail(row('SELECT * FROM users WHERE id = ?', [$uid]), $link);
+            out(['ok' => true, 'link' => $link, 'message' => $err ?? "Einladung an $email gesendet.", 'state' => app_state()]);
+
+        case 'user.link':
+            admin_only();
+            $u = row('SELECT * FROM users WHERE id = ?', [(int) ($in['id'] ?? 0)]) ?? fail('Person nicht gefunden.', 404);
+            $kind = $u['password_hash'] === '' ? 'invite' : 'reset';
+            $link = base_url() . '?' . $kind . '=' . issue_token((int) $u['id'], $kind);
+            $err = $kind === 'invite' ? invite_mail($u, $link) : null;
+            out(['ok' => true, 'link' => $link, 'message' => $kind === 'invite' ? ($err ?? 'Einladung erneut gesendet.') : 'Link zum Zurücksetzen erstellt. Er gilt 2 Stunden.', 'state' => app_state()]);
+
+        case 'user.update':
+            admin_only();
+            $id = (int) ($in['id'] ?? 0);
+            if ($id === $me) {
+                fail('Deine eigene Rolle änderst du hier nicht. So sperrst du dich nicht versehentlich aus.');
+            }
+            $u = row('SELECT * FROM users WHERE id = ?', [$id]) ?? fail('Person nicht gefunden.', 404);
+            q('UPDATE users SET role = ?, active = ? WHERE id = ?', [
+                isset($in['role']) ? (($in['role'] === 'admin') ? 'admin' : 'user') : $u['role'],
+                array_key_exists('active', $in) ? (empty($in['active']) ? 0 : 1) : (int) $u['active'],
+                $id,
+            ]);
+            if (array_key_exists('active', $in) && empty($in['active'])) {
+                q('DELETE FROM remember_tokens WHERE user_id = ?', [$id]);
+            }
+            break;
+
+        case 'user.delete':
+            admin_only();
+            $id = (int) ($in['id'] ?? 0);
+            if ($id === $me) {
+                fail('Dein eigenes Konto kannst du hier nicht löschen.');
+            }
+            delete_user($id);
             break;
 
         default:

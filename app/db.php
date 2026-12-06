@@ -85,7 +85,7 @@ function migrate(PDO $pdo): void
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS settings (k VARCHAR(64) PRIMARY KEY, v TEXT)$end");
     $ver = (int) ($pdo->query("SELECT v FROM settings WHERE k = 'schema_version'")->fetchColumn() ?: 0);
-    if ($ver >= 3) {
+    if ($ver >= 4) {
         return;
     }
     if ($ver < 1) {
@@ -106,8 +106,85 @@ function migrate(PDO $pdo): void
         $pdo->exec('ALTER TABLE goals ADD COLUMN done_at VARCHAR(20) NULL');
         $pdo->exec("CREATE TABLE IF NOT EXISTS remember_tokens (hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, created_at VARCHAR(20) NOT NULL, used_at VARCHAR(20) NOT NULL)$end");
     }
+    if ($ver < 4) {
+        migrate_v4($pdo, $my, $end);
+    }
     $pdo->exec("DELETE FROM settings WHERE k = 'schema_version'");
-    $pdo->exec("INSERT INTO settings (k, v) VALUES ('schema_version', '3')");
+    $pdo->exec("INSERT INTO settings (k, v) VALUES ('schema_version', '4')");
+}
+
+/** v4: several users, each with their own data; e-mail settings; invite and reset tokens. */
+function migrate_v4(PDO $pdo, bool $my, string $end): void
+{
+    foreach ([
+        "ALTER TABLE users ADD COLUMN name VARCHAR(80) NOT NULL DEFAULT ''",
+        'ALTER TABLE users ADD COLUMN email VARCHAR(190) NULL',
+        "ALTER TABLE users ADD COLUMN role VARCHAR(10) NOT NULL DEFAULT 'user'",
+        'ALTER TABLE users ADD COLUMN prefs TEXT NULL',
+        'ALTER TABLE users ADD COLUMN active INT NOT NULL DEFAULT 1',
+        'ALTER TABLE users ADD COLUMN last_seen VARCHAR(20) NULL',
+    ] as $sql) {
+        $pdo->exec($sql);
+    }
+    $first = (int) ($pdo->query('SELECT MIN(id) FROM users')->fetchColumn() ?: 0);
+    if ($first) {
+        $pdo->prepare("UPDATE users SET name = ?, role = 'admin' WHERE id = ?")->execute([(string) cfg('user_name'), $first]);
+    }
+
+    foreach (['areas', 'goals', 'actions', 'routines', 'inbox', 'coach_messages', 'day_plan'] as $t) {
+        $pdo->exec("ALTER TABLE $t ADD COLUMN user_id INT NOT NULL DEFAULT 0");
+        $pdo->exec("UPDATE $t SET user_id = $first");
+    }
+
+    // Check-ins and reflections are keyed by day; now by user and day.
+    $rebuild = [
+        'checkins'    => ['user_id INT NOT NULL, day VARCHAR(10) NOT NULL, energy INT NOT NULL, mood VARCHAR(30), sleep DECIMAL(4,1), meds VARCHAR(10), must_text VARCHAR(255), created_at VARCHAR(20) NOT NULL', 'day, energy, mood, sleep, meds, must_text, created_at'],
+        'reflections' => ['user_id INT NOT NULL, day VARCHAR(10) NOT NULL, rating INT, text TEXT', 'day, rating, text'],
+    ];
+    foreach ($rebuild as $t => [$cols, $copy]) {
+        $pdo->exec("CREATE TABLE {$t}_v4 ($cols, PRIMARY KEY (user_id, day))$end");
+        $pdo->exec("INSERT INTO {$t}_v4 (user_id, $copy) SELECT $first, $copy FROM $t");
+        $pdo->exec("DROP TABLE $t");
+        $pdo->exec($my ? "RENAME TABLE {$t}_v4 TO $t" : "ALTER TABLE {$t}_v4 RENAME TO $t");
+    }
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS tokens (hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, kind VARCHAR(10) NOT NULL, expires_at VARCHAR(20) NOT NULL)$end");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS email_log (user_id INT NOT NULL, kind VARCHAR(10) NOT NULL, day VARCHAR(10) NOT NULL, PRIMARY KEY (user_id, kind, day))$end");
+    foreach (['areas', 'goals', 'actions', 'routines', 'inbox', 'coach_messages'] as $t) {
+        $pdo->exec("CREATE INDEX idx_{$t}_user ON $t (user_id)");
+    }
+}
+
+/** Starter areas, actions and routines for a new person. */
+function seed_user(int $uid): void
+{
+    $now = date('Y-m-d H:i:s');
+    $areas = [
+        ['Gesundheit & Energie', '#2fa36b', 6, [
+            ['10 Minuten spazieren gehen, ohne Handy', 10],
+            ['Ein großes Glas Wasser trinken', 2],
+        ], ['Morgens 5 Minuten ans Tageslicht', 'Handy um 22:30 weglegen']],
+        ['Beruf & Finanzen', '#3d6be0', 5, [
+            ['Posteingang: 5 Mails beantworten oder löschen', 10],
+            ['Kontoauszüge des letzten Monats in einen Ordner legen', 15],
+        ], []],
+        ['Beziehungen', '#e0577a', 3, [
+            ['Jemandem schreiben, an den du gerade denkst', 5],
+        ], []],
+        ['Zuhause & Alltag', '#e8a23a', 7, [
+            ['Einen Stapel wegräumen. Nur einen.', 5],
+        ], ['5 Minuten Küche aufräumen']],
+    ];
+    foreach ($areas as $i => [$name, $color, $target, $acts, $routines]) {
+        q('INSERT INTO areas (user_id, name, color, weekly_target, sort) VALUES (?, ?, ?, ?, ?)', [$uid, $name, $color, $target, $i]);
+        $aid = insert_id();
+        foreach ($acts as [$t, $m]) {
+            q('INSERT INTO actions (user_id, area_id, title, minutes, created_at) VALUES (?, ?, ?, ?, ?)', [$uid, $aid, $t, $m, $now]);
+        }
+        foreach ($routines as $j => $t) {
+            q('INSERT INTO routines (user_id, area_id, title, sort) VALUES (?, ?, ?, ?)', [$uid, $aid, $t, $j]);
+        }
+    }
 }
 
 function migrate_v1(PDO $pdo, string $id, string $end): void
@@ -128,38 +205,4 @@ function migrate_v1(PDO $pdo, string $id, string $end): void
     foreach ($tables as $sql) {
         $pdo->exec($sql);
     }
-
-    if (!(int) $pdo->query('SELECT COUNT(*) FROM areas')->fetchColumn()) {
-        $now = date('Y-m-d H:i:s');
-        $areas = [
-            ['Gesundheit & Energie', '#2fa36b', 6, [
-                ['10 Minuten spazieren gehen, ohne Handy', 10],
-                ['Ein großes Glas Wasser trinken', 2],
-            ], ['Morgens 5 Minuten ans Tageslicht', 'Handy um 22:30 weglegen']],
-            ['Beruf & Finanzen', '#3d6be0', 5, [
-                ['Posteingang: 5 Mails beantworten oder löschen', 10],
-                ['Kontoauszüge des letzten Monats in einen Ordner legen', 15],
-            ], []],
-            ['Beziehungen', '#e0577a', 3, [
-                ['Jemandem schreiben, an den du gerade denkst', 5],
-            ], []],
-            ['Zuhause & Alltag', '#e8a23a', 7, [
-                ['Einen Stapel wegräumen. Nur einen.', 5],
-            ], ['5 Minuten Küche aufräumen']],
-        ];
-        $ins = $pdo->prepare('INSERT INTO areas (name, color, weekly_target, sort) VALUES (?, ?, ?, ?)');
-        $act = $pdo->prepare('INSERT INTO actions (area_id, title, minutes, created_at) VALUES (?, ?, ?, ?)');
-        $rou = $pdo->prepare('INSERT INTO routines (area_id, title, sort) VALUES (?, ?, ?)');
-        foreach ($areas as $i => [$name, $color, $target, $acts, $routines]) {
-            $ins->execute([$name, $color, $target, $i]);
-            $aid = (int) $pdo->lastInsertId();
-            foreach ($acts as [$t, $m]) {
-                $act->execute([$aid, $t, $m, $now]);
-            }
-            foreach ($routines as $j => $t) {
-                $rou->execute([$aid, $t, $j]);
-            }
-        }
-    }
-
 }

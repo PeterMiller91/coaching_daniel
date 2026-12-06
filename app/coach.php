@@ -25,7 +25,19 @@ TXT;
 
 function coach_enabled(): bool
 {
-    return (string) cfg('anthropic_api_key') !== '' && file_exists(ROOT . '/vendor/autoload.php');
+    return coach_status() === 'ok';
+}
+
+/** Why the coach is (not) available: ok, no_key, no_vendor. */
+function coach_status(): string
+{
+    if (trim((string) cfg('anthropic_api_key')) === '') {
+        return 'no_key';
+    }
+    if (!file_exists(ROOT . '/vendor/anthropic-ai/sdk')) {
+        return 'no_vendor';
+    }
+    return 'ok';
 }
 
 function coach_client(): Client
@@ -33,7 +45,7 @@ function coach_client(): Client
     static $client = null;
     if (!$client) {
         require_once ROOT . '/vendor/autoload.php';
-        $client = new Client(apiKey: (string) cfg('anthropic_api_key'));
+        $client = new Client(apiKey: trim((string) cfg('anthropic_api_key')));
     }
     return $client;
 }
@@ -42,7 +54,9 @@ function coach_client(): Client
 function coach_call(array $messages, string $effort = 'low', string $system = COACH_SYSTEM): string
 {
     if (!coach_enabled()) {
-        throw new RuntimeException('Der Coach ist noch nicht eingerichtet (API-Schlüssel in config.php fehlt).');
+        throw new RuntimeException(coach_status() === 'no_vendor'
+            ? 'Der Coach braucht noch den Ordner vendor/. Führe auf dem Server einmal composer install --no-dev aus.'
+            : 'Der Coach ist noch nicht eingerichtet (API-Schlüssel in config.php fehlt).');
     }
     try {
         $msg = coach_client()->beta->messages->create(
@@ -118,7 +132,7 @@ function coach_context(): string
 
 function coach_chat(string $userText): string
 {
-    $history = array_reverse(rows("SELECT role, content FROM coach_messages ORDER BY id DESC LIMIT 16"));
+    $history = array_reverse(rows("SELECT role, content FROM coach_messages WHERE user_id = ? ORDER BY id DESC LIMIT 16", [uid()]));
     $messages = [];
     foreach ($history as $m) {
         $role = $m['role'] === 'assistant' ? 'assistant' : 'user';
@@ -139,8 +153,8 @@ function coach_chat(string $userText): string
     }
     $reply = coach_call($messages, 'low');
     $now = date('Y-m-d H:i:s');
-    q("INSERT INTO coach_messages (role, kind, content, created_at) VALUES ('user', 'chat', ?, ?)", [$userText, $now]);
-    q("INSERT INTO coach_messages (role, kind, content, created_at) VALUES ('assistant', 'chat', ?, ?)", [$reply, $now]);
+    q("INSERT INTO coach_messages (user_id, role, kind, content, created_at) VALUES (?, 'user', 'chat', ?, ?)", [uid(), $userText, $now]);
+    q("INSERT INTO coach_messages (user_id, role, kind, content, created_at) VALUES (?, 'assistant', 'chat', ?, ?)", [uid(), $reply, $now]);
     return $reply;
 }
 
@@ -150,6 +164,6 @@ function coach_daily(): string
         'role'    => 'user',
         'content' => "<kontext>\n" . coach_context() . "\n</kontext>\n\nIch habe gerade eingecheckt. Gib mir in 2–3 Sätzen einen Impuls für heute: womit ich anfange und warum, passend zu meiner Energie und Stimmung.",
     ]], 'low');
-    q("INSERT INTO coach_messages (role, kind, content, created_at) VALUES ('assistant', 'daily', ?, ?)", [$reply, date('Y-m-d H:i:s')]);
+    q("INSERT INTO coach_messages (user_id, role, kind, content, created_at) VALUES (?, 'assistant', 'daily', ?, ?)", [uid(), $reply, date('Y-m-d H:i:s')]);
     return $reply;
 }
