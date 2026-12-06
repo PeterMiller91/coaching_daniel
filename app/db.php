@@ -85,7 +85,17 @@ function migrate(PDO $pdo): void
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS settings (k VARCHAR(64) PRIMARY KEY, v TEXT)$end");
     $ver = (int) ($pdo->query("SELECT v FROM settings WHERE k = 'schema_version'")->fetchColumn() ?: 0);
-    if ($ver >= 1) {
+    if ($ver >= 2) {
+        return;
+    }
+    if ($ver === 1) {
+        // v2: no medication tracking. Swap the seeded routine for a daylight routine.
+        $id = $pdo->query("SELECT id FROM routines WHERE title = 'Medikament genommen'")->fetchColumn();
+        if ($id) {
+            $pdo->exec('DELETE FROM routine_log WHERE routine_id = ' . (int) $id);
+            $pdo->prepare('UPDATE routines SET title = ? WHERE id = ?')->execute(['Morgens 5 Minuten ans Tageslicht', (int) $id]);
+        }
+        $pdo->exec("UPDATE settings SET v = '2' WHERE k = 'schema_version'");
         return;
     }
 
@@ -112,7 +122,7 @@ function migrate(PDO $pdo): void
             ['Gesundheit & Energie', '#2fa36b', 6, [
                 ['10 Minuten spazieren gehen, ohne Handy', 10],
                 ['Ein großes Glas Wasser trinken', 2],
-            ], ['Medikament genommen', 'Handy um 22:30 weglegen']],
+            ], ['Morgens 5 Minuten ans Tageslicht', 'Handy um 22:30 weglegen']],
             ['Beruf & Finanzen', '#3d6be0', 5, [
                 ['Posteingang: 5 Mails beantworten oder löschen', 10],
                 ['Kontoauszüge des letzten Monats in einen Ordner legen', 15],
@@ -140,5 +150,5 @@ function migrate(PDO $pdo): void
     }
 
     $pdo->exec("DELETE FROM settings WHERE k = 'schema_version'");
-    $pdo->exec("INSERT INTO settings (k, v) VALUES ('schema_version', '1')");
+    $pdo->exec("INSERT INTO settings (k, v) VALUES ('schema_version', '2')");
 }

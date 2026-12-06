@@ -59,7 +59,7 @@
 
   // ---------- views ----------
   function vCheckin() {
-    if (!ci) ci = { energy: 3, mood: '', sleep: 7, meds: 'ja', must: '', must_area: S.areas[0]?.id, must_minutes: 15 };
+    if (!ci) ci = { energy: 3, mood: '', sleep: 7, must: '', must_area: S.areas[0]?.id, must_minutes: 15 };
     const moods = ['klar', 'motiviert', 'unruhig', 'müde', 'überfordert', 'traurig'];
     return `<section class="card checkin" aria-labelledby="ciH">
       <div><h2 id="ciH" style="margin:0">Check-in · 30 Sekunden</h2><p class="muted small" style="margin:4px 0 0">Danach schlägt dir die App 3 Dinge vor, die zu deiner Energie passen.</p></div>
@@ -68,10 +68,7 @@
         <div class="ends"><span>leer</span><span>voll da</span></div></div>
       <div><label>Wie fühlt sich dein Kopf an?</label>
         <div class="pills" role="group" aria-label="Stimmung">${moods.map((m) => `<button type="button" data-mood="${m}" aria-pressed="${ci.mood === m}">${m}</button>`).join('')}</div></div>
-      <div class="grid2">
-        <div><label for="ciSleep">Geschlafen (Stunden)</label><select id="ciSleep">${Array.from({ length: 21 }, (_, i) => 3 + i * 0.5).map((h) => `<option value="${h}"${h === ci.sleep ? ' selected' : ''}>${String(h).replace('.', ',')}</option>`).join('')}</select></div>
-        <div><label>Medikament</label><div class="pills" role="group" aria-label="Medikament">${['ja', 'nein', 'entfällt'].map((m) => `<button type="button" data-meds="${m}" aria-pressed="${ci.meds === m}">${m}</button>`).join('')}</div></div>
-      </div>
+      <div><label for="ciSleep">Geschlafen (Stunden)</label><select id="ciSleep" style="max-width:160px">${Array.from({ length: 21 }, (_, i) => 3 + i * 0.5).map((h) => `<option value="${h}"${h === ci.sleep ? ' selected' : ''}>${String(h).replace('.', ',')}</option>`).join('')}</select></div>
       <div><label for="ciMust">Was muss heute auf jeden Fall passieren? (optional)</label>
         <input id="ciMust" value="${esc(ci.must)}" placeholder="z. B. Kontoauszüge sortieren" maxlength="255">
         <div class="inline" style="margin-top:8px"><select id="ciArea" aria-label="Lebensbereich">${areaOptions(ci.must_area)}</select>
@@ -159,7 +156,6 @@
     const chips = c ? `<div class="row">
       <span class="chip ok">Energie ${c.energy} von 5</span>
       ${c.mood ? `<span class="chip acc">Kopf: ${esc(c.mood)}</span>` : ''}
-      ${c.meds === 'ja' ? '<span class="chip">Medikament genommen</span>' : ''}
       <button class="btn sm ghost" id="redoCheckin">Check-in ändern</button></div>` : '';
     const head = `<header class="head"><div><p class="muted" style="margin:0">${esc(longDate(S.today))}</p>
       <h1>${greet()}, ${esc(S.user_name)}. ${c ? 'Heute reichen drei Dinge.' : 'Wie geht es dir?'}</h1></div>${chips}</header>`;
@@ -283,7 +279,6 @@
     const d = b.dataset;
     if (d.energy) { ci.energy = +d.energy; render(); }
     else if (d.mood) { ci.mood = ci.mood === d.mood ? '' : d.mood; render(); }
-    else if (d.meds) { ci.meds = d.meds; render(); }
     else if (b.id === 'ciSave') {
       b.disabled = true;
       const r = await act('checkin.save', ci, 'Dein Tag steht.');
@@ -292,7 +287,7 @@
         if (S.coach.enabled) { pending.daily = true; render(); await act('coach.daily', {}); pending.daily = false; render(); }
       } else b.disabled = false;
     }
-    else if (b.id === 'redoCheckin') { const c = S.checkin; ci = { energy: +c.energy, mood: c.mood || '', sleep: +c.sleep, meds: c.meds, must: '', must_area: S.areas[0]?.id, must_minutes: 15 }; pending.redo = true; render(); }
+    else if (b.id === 'redoCheckin') { const c = S.checkin; ci = { energy: +c.energy, mood: c.mood || '', sleep: +c.sleep, must: '', must_area: S.areas[0]?.id, must_minutes: 15 }; pending.redo = true; render(); }
     else if (b.id === 'regen') act('plan.regen', {}, 'Neuer Vorschlag.');
     else if (b.id === 'addPlanBtn') act('plan.add', { id: +$('#addPlan').value });
     else if (d.unplan) act('plan.remove', { id: +d.unplan });

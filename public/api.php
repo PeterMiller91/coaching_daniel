@@ -61,10 +61,9 @@ try {
             $energy = int_in($in, 'energy', 1, 5, 3);
             $mood = str_in($in, 'mood', 30);
             $sleep = max(0, min(14, (float) ($in['sleep'] ?? 7)));
-            $meds = in_array($in['meds'] ?? '', ['ja', 'nein', 'entfällt'], true) ? $in['meds'] : 'entfällt';
             $must = str_in($in, 'must');
             q('DELETE FROM checkins WHERE day = ?', [$day]);
-            q('INSERT INTO checkins (day, energy, mood, sleep, meds, must_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$day, $energy, $mood, $sleep, $meds, $must, $now]);
+            q('INSERT INTO checkins (day, energy, mood, sleep, must_text, created_at) VALUES (?, ?, ?, ?, ?, ?)', [$day, $energy, $mood, $sleep, $must, $now]);
             $mustId = null;
             if ($must !== '') {
                 $area = area_ok((int) ($in['must_area'] ?? 0));
