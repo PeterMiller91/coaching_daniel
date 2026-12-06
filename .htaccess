@@ -1,0 +1,9 @@
+# Fallback for hosts where the domain points at the repository root instead of /public.
+# Better: point coaching.danielschultes.com directly at the public/ folder.
+Options -Indexes
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^(app|data|vendor|config\.php|composer\.(json|lock)|README\.md|\.git) - [F,L]
+  RewriteCond %{REQUEST_URI} !^/public/
+  RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

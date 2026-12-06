@@ -1,0 +1,17 @@
+{
+    "name": "danielschultes/kompass-coaching",
+    "description": "Persönliche Coaching-App für den Alltag mit ADHS",
+    "type": "project",
+    "license": "proprietary",
+    "require": {
+        "php": ">=8.1",
+        "ext-pdo": "*",
+        "ext-mbstring": "*",
+        "anthropic-ai/sdk": "^1.17",
+        "guzzlehttp/guzzle": "^7"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true
+    }
+}
