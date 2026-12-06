@@ -175,7 +175,7 @@ function calendar_month(string $ym): array
         $days[$d] = ['checkin' => null, 'done' => [], 'due' => [], 'routines' => 0, 'reflection' => null, 'deadlines' => []];
     }
     foreach (rows('SELECT day, energy, mood, sleep, must_text FROM checkins WHERE user_id = ? AND day BETWEEN ? AND ?', [uid(), $from, $to]) as $c) {
-        $days[$c['day']]['checkin'] = ['energy' => (int) $c['energy'], 'mood' => $c['mood'], 'sleep' => (float) $c['sleep'], 'must' => $c['must_text']];
+        $days[$c['day']]['checkin'] = ['energy' => (int) $c['energy'], 'mood' => $c['mood'], 'sleep' => $c['sleep'] === null ? null : (float) $c['sleep'], 'must' => $c['must_text']];
     }
     foreach (rows("SELECT * FROM actions WHERE user_id = ? AND status = 'done' AND done_at BETWEEN ? AND ? ORDER BY done_at", [uid(), "$from 00:00:00", "$to 23:59:59"]) as $a) {
         $days[substr($a['done_at'], 0, 10)]['done'][] = action_row($a);

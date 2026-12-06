@@ -111,7 +111,7 @@ function coach_context(): string
     $s = app_state();
     $lines = ['Heute: ' . date('l, d.m.Y')];
     if ($c = $s['checkin']) {
-        $lines[] = "Check-in: Energie {$c['energy']}/5, Stimmung {$c['mood']}, Schlaf {$c['sleep']} Std., Muss heute: {$c['must_text']}";
+        $lines[] = "Check-in: Energie {$c['energy']}/5, Stimmung " . ($c['mood'] ?: 'k. A.') . ", Schlaf " . ($c['sleep'] === null ? 'k. A.' : $c['sleep'] . ' Std.') . ", Muss heute: {$c['must_text']}";
     } else {
         $lines[] = 'Noch kein Check-in heute.';
     }

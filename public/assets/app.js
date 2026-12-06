@@ -7,6 +7,8 @@
   const view = $('#view');
   const FLAME = window.KOMPASS_FLAME || '';
   const MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 300, 365];
+  const WEEK_PROMPT = 'Lass uns meine Woche planen (10 Min.). Frag mich nacheinander, was diese Woche wichtig ist, und hilf mir, pro Tag höchstens 3 kleine Schritte festzulegen.';
+  const SUBPAGES = ['kalender', 'bereiche', 'parkplatz', 'konto'];
 
   let S = null;          // app state from the server
   let areaSel = null;    // selected life area
@@ -104,91 +106,167 @@
   const goalPct = (g) => g.total ? Math.round(g.done / g.total * 100) : 0;
 
   function route() {
-    const [n, p] = (location.hash || '#heute').slice(1).split('/');
-    const name = n === 'rueckblick' ? 'kalender' : n;
-    return { name: ['heute', 'ziele', 'kalender', 'bereiche', 'coach', 'konto'].includes(name) ? name : 'heute', param: p };
+    const [n, p] = (location.hash || '#jetzt').slice(1).split('/');
+    const name = { rueckblick: 'kalender', heute: 'jetzt' }[n] || n;
+    return { name: ['jetzt', 'ziele', 'coach', 'mehr', ...SUBPAGES].includes(name) ? name : 'jetzt', param: p };
   }
 
-  // ---------- views: today ----------
-  function vCheckin() {
-    if (!ci) ci = { energy: 3, mood: '', sleep: 7, must: '', must_area: S.areas[0]?.id, must_minutes: 15 };
+  // ---------- views: now ----------
+  /** Check-ins of the last 14 days. Shows showing up, not an unbroken chain. */
+  function rhythm() {
+    const on = new Set(S.history.map((h) => h.day));
+    const days = [];
+    for (let i = 13; i >= 0; i--) { const k = addDays(S.today, -i); days.push({ k, on: on.has(k) }); }
+    const back = !S.checkin && S.streak.best > 0 && !on.has(addDays(S.today, -1)) && !on.has(addDays(S.today, -2));
+    return { days, n: days.filter((d) => d.on).length, back };
+  }
+  const rhythmDots = (r) => `<div class="dots14" aria-hidden="true">${r.days.map((d) => `<i class="${d.on ? 'on' : ''}${d.k === S.today ? ' now' : ''}"></i>`).join('')}</div>`;
+
+  function vQuickCheckin(r) {
+    if (!ci) ci = { energy: 3, mood: '', sleep: '', must: '', must_area: S.areas[0]?.id, must_minutes: 15 };
     const moods = ['klar', 'motiviert', 'unruhig', 'müde', 'überfordert', 'traurig'];
-    return `<section class="card checkin" aria-labelledby="ciH">
-      <div><h2 id="ciH" style="margin:0">Check-in · 30 Sekunden</h2><p class="muted small" style="margin:4px 0 0">Danach schlägt dir die App 3 Dinge vor, die zu deiner Energie passen.</p></div>
-      <div><label>Wie viel Energie hast du gerade?</label>
-        <div class="scale" role="group" aria-label="Energie">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-energy="${n}" aria-pressed="${ci.energy === n}">${n}</button>`).join('')}</div>
-        <div class="ends"><span>leer</span><span>voll da</span></div></div>
-      <div><label>Wie fühlt sich dein Kopf an?</label>
-        <div class="pills" role="group" aria-label="Stimmung">${moods.map((m) => `<button type="button" data-mood="${m}" aria-pressed="${ci.mood === m}">${m}</button>`).join('')}</div></div>
-      <div><label for="ciSleep">Geschlafen (Stunden)</label><select id="ciSleep" style="max-width:160px">${Array.from({ length: 21 }, (_, i) => 3 + i * 0.5).map((h) => `<option value="${h}"${h === ci.sleep ? ' selected' : ''}>${String(h).replace('.', ',')}</option>`).join('')}</select></div>
-      <div><label for="ciMust">Was muss heute auf jeden Fall passieren? (optional)</label>
-        <input id="ciMust" value="${esc(ci.must)}" placeholder="z. B. Kontoauszüge sortieren" maxlength="255">
-        <div class="inline" style="margin-top:8px"><select id="ciArea" aria-label="Lebensbereich">${areaOptions(ci.must_area)}</select>
-        <select id="ciMin" aria-label="Minuten" style="max-width:120px">${minOptions(ci.must_minutes, [5, 10, 15, 20, 30, 45, 60])}</select></div></div>
-      <button class="btn pri" id="ciSave" style="min-height:52px">Meinen Tag planen</button>
-    </section>`;
+    const labels = ['leer', 'wenig', 'okay', 'gut', 'voll da'];
+    return `<section class="hero checkin" aria-labelledby="ciH">
+      <p class="eyebrow">Ein Tipp, dann steht dein Plan</p>
+      <h2 id="ciH" class="hero-title">Wie viel Energie hast du gerade?</h2>
+      <div class="energy" role="group" aria-label="Energie wählen">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-go="${n}" ${pending.ci ? 'disabled' : ''}><b>${n}</b><span>${labels[n - 1]}</span></button>`).join('')}</div>
+      <details class="more"${ci.must || ci.mood ? ' open' : ''}><summary>Mehr angeben (optional)</summary>
+        <div class="form" style="margin-top:12px">
+          <div><label for="ciMust">Muss heute etwas Bestimmtes passieren?</label>
+            <input id="ciMust" value="${esc(ci.must)}" placeholder="z. B. Kontoauszüge sortieren" maxlength="255"></div>
+          <div class="inline"><select id="ciArea" aria-label="Lebensbereich">${areaOptions(ci.must_area)}</select>
+            <select id="ciMin" aria-label="Minuten" style="max-width:120px">${minOptions(ci.must_minutes, [5, 10, 15, 20, 30, 45, 60])}</select></div>
+          <div><label>Kopf</label><div class="pills" role="group" aria-label="Stimmung">${moods.map((m) => `<button type="button" data-mood="${m}" aria-pressed="${ci.mood === m}">${m}</button>`).join('')}</div></div>
+          <div><label for="ciSleep">Geschlafen</label><select id="ciSleep" style="max-width:180px"><option value="">keine Angabe</option>${Array.from({ length: 21 }, (_, i) => 3 + i * 0.5).map((h) => `<option value="${h}"${String(h) === String(ci.sleep) ? ' selected' : ''}>${String(h).replace('.', ',')} Std.</option>`).join('')}</select></div>
+        </div></details>
+    </section>
+    <div class="rhythm">${rhythmDots(r)}<span>${r.n ? `Da an ${r.n} von 14 Tagen` : 'Dein erster Tag mit Kompass'}</span></div>`;
   }
 
-  function vPlan() {
-    const open = S.actions.filter((a) => a.status === 'open' && !S.plan.some((p) => p.id === a.id) && (!a.due || a.due <= S.today));
-    const firstOpen = S.plan.find((a) => a.status === 'open');
-    const total = S.plan.reduce((s, a) => s + a.minutes, 0);
-    const goalName = (id) => (S.goals.find((g) => g.id === id) || {}).result;
-    const tasks = S.plan.map((a) => {
-      const ar = area(a.area_id), done = a.status === 'done';
-      const meta = [ar.name, a.must ? 'Must' : '', a.goal_id ? 'Ziel: ' + (goalName(a.goal_id) || '') : ''].filter(Boolean).join(' · ');
-      return `<div class="task${done ? ' done' : ''}${a === firstOpen ? ' first' : ''}">
-        <input type="checkbox" class="chk" data-toggle="${a.id}" ${done ? 'checked' : ''} aria-label="Erledigt: ${esc(a.title)}">
-        <span class="bar" style="background:${esc(ar.color)}"></span>
-        <div class="t"><small>${esc(meta)}</small><span>${esc(a.title)}</span></div>
-        <div class="ctl"><span class="min">${a.minutes} Min.</span>
-          ${done ? '' : `<button class="btn sm pl${a === firstOpen ? ' acc' : ''}" data-focus="${a.id}">Starten</button>`}
-          <button class="btn sm ghost" data-unplan="${a.id}" aria-label="Aus dem Plan nehmen" title="Aus dem Plan nehmen" style="color:var(--pl-mute)">×</button></div>
-      </div>`;
-    }).join('');
-    return `<section class="plan span2" aria-labelledby="planH">
-      <div class="row" style="justify-content:space-between"><h2 id="planH" style="margin:0">Deine ${S.plan.length || 3} für heute</h2><span class="muted small">${total} Min. gesamt</span></div>
-      ${tasks || '<p class="muted">Keine passende Aufgabe gefunden. Leg unter Ziele oder Bereiche ein paar kleine Aktionen an.</p>'}
-      <div class="row" style="justify-content:space-between">
-        <span class="muted small" style="flex:1 1 220px">Alles andere ist geparkt. Mehr schaffen ist Bonus, keine Pflicht.</span>
-        <button class="btn sm pl" id="regen">Neu vorschlagen</button>
-      </div>
-      ${open.length ? `<div class="inline"><select id="addPlan" aria-label="Weitere Aufgabe">${open.map((a) => `<option value="${a.id}">${esc(a.title)} (${a.minutes} Min.)</option>`).join('')}</select><button class="btn sm pl" id="addPlanBtn">Dazu</button></div>` : ''}
-    </section>`;
+  /** The next open action that is not planned yet: for "one more". */
+  function bonusPick() {
+    return S.actions.filter((a) => a.status === 'open' && !S.plan.some((p) => p.id === a.id) && (!a.due || a.due <= S.today))
+      .sort((a, b) => (b.must - a.must) || ((a.due || '9999').localeCompare(b.due || '9999')) || (a.id - b.id))[0];
   }
 
-  function vCoachCard() {
-    if (!S.coach.enabled) {
-      return `<section class="card coach"><div class="row"><span class="avatar">K</span><h2 style="margin:0">Dein Coach</h2></div>
-      <p style="margin:0">${coachSetupText()}</p></section>`;
+  function vHero() {
+    const open = S.plan.filter((a) => a.status === 'open');
+    const done = S.plan.filter((a) => a.status === 'done');
+    const cur = open[0];
+    const steps = `<div class="steps-row" aria-label="${done.length} von ${S.plan.length} erledigt">${S.plan.map((a) => `<i class="${a.status === 'done' ? 'done' : a === cur ? 'cur' : ''}"></i>`).join('')}</div>`;
+    if (!cur) {
+      const next = bonusPick();
+      if (!done.length) {
+        return `<section class="hero">
+          <p class="eyebrow">Dein Plan ist leer</p>
+          <h2 class="hero-title">Was wäre heute eine gute Sache?</h2>
+          <form id="oneThing" class="one"><label for="oneIn" class="sr">Eine Sache für heute</label><input id="oneIn" maxlength="255" placeholder="z. B. 10 Minuten aufräumen" autocomplete="off"><button class="btn start">Los</button></form>
+          ${next ? `<button class="link hero-link" data-bonus="${next.id}">Oder: ${esc(next.title)}</button>` : ''}
+        </section>`;
+      }
+      return `<section class="hero win${pending.win ? ' pop' : ''}">
+        <div class="bigcheck" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <h2 class="hero-title">${done.length} von ${S.plan.length}. Für heute geschafft.</h2>
+        <p class="hero-sub">Alles Weitere ist Bonus. Pause ist auch eine gute Wahl.</p>
+        ${steps}
+        ${next ? `<div class="hero-acts"><button class="btn ghosted" data-bonus="${next.id}">Noch eine Sache: ${esc(next.title)}</button></div>` : ''}
+      </section>`;
     }
-    const body = pending.daily ? '<p style="margin:0"><span class="spin"></span> Dein Coach denkt nach …</p>'
-      : S.coach.daily ? `<p style="margin:0;white-space:pre-wrap">${esc(S.coach.daily)}</p>`
-        : `<p style="margin:0">Noch kein Impuls für heute.</p>${S.checkin ? '<button class="btn sm" id="daily">Impuls holen</button>' : ''}`;
-    return `<section class="card coach"><div class="row"><span class="avatar">K</span><h2 style="margin:0">Dein Coach</h2></div>${body}
-      <form id="coachQuick"><label for="cq" class="small" style="color:var(--acc-ink)">Antworten</label><input id="cq" placeholder="Was beschäftigt dich?" maxlength="2000"></form></section>`;
+    const ar = area(cur.area_id);
+    const goal = cur.goal_id ? (S.goals.find((g) => g.id === cur.goal_id) || {}).result : '';
+    return `<section class="hero${pending.win ? ' pop' : ''}" style="--c:${esc(ar.color)}">
+      <div class="hero-top"><span class="tag"><i style="background:${esc(ar.color)}"></i>${esc(ar.name)}${cur.must ? ' · Muss heute' : ''}</span>${steps}</div>
+      <p class="eyebrow">Jetzt dran</p>
+      <h2 class="hero-title">${esc(cur.title)}</h2>
+      ${goal ? `<p class="hero-sub">Bringt dich näher an: ${esc(goal)}</p>` : ''}
+      <button class="btn start" data-focus="${cur.id}"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>Starten · ${cur.minutes} Min.</button>
+      <div class="hero-acts">
+        <button class="btn ghosted" data-quickdone="${cur.id}">Erledigt</button>
+        <button class="btn ghosted" data-split="${cur.id}" ${pending.split ? 'disabled' : ''}>${pending.split ? '<span class="spin"></span>' : 'Zu groß'}</button>
+        <button class="btn ghosted" data-later="${cur.id}">Nicht heute</button>
+      </div>
+    </section>
+    ${open.length > 1 ? `<details class="card queue"><summary>Danach noch ${open.length - 1} · ${open.slice(1).reduce((s, a) => s + a.minutes, 0)} Min.</summary>
+      <ul class="list">${open.slice(1).map((a) => `<li><span class="dot" style="background:${esc(area(a.area_id).color)}"></span><span class="t">${esc(a.title)} <span class="muted small">${a.minutes} Min.</span></span>
+        <span class="ctl"><button class="btn sm" data-first="${a.id}">Lieber das</button><button class="x" data-unplan="${a.id}" aria-label="Aus dem Plan nehmen" title="Aus dem Plan nehmen">×</button></span></li>`).join('')}</ul>
+      <p class="muted small" style="margin:10px 0 0">Du siehst immer nur eine Sache. Der Rest wartet hier.</p></details>` : ''}`;
   }
 
-  function vAreasGrid() {
-    return `<h2 style="margin:6px 0 0">Deine Lebensbereiche diese Woche</h2><div class="grid4">${S.areas.map((a) => `
-      <button class="card area" data-area="${a.id}">
-        <span class="n" style="color:${esc(a.color)}">${esc(a.name)}</span>
-        <span class="big">${a.done_week} von ${a.weekly_target}</span>
-        <span class="meter"><i style="width:${pct(a)}%;background:${esc(a.color)}"></i></span>
-        <span class="muted small">${a.open} offen</span>
-      </button>`).join('')}</div>`;
+  function vCoachLine() {
+    if (!S.coach.enabled) return '';
+    if (pending.daily) return '<section class="coachline"><span class="avatar">K</span><p><span class="spin"></span> Dein Coach denkt nach …</p></section>';
+    if (S.coach.daily) {
+      return `<details class="coachline"${store.get('kompass-coach-open') === S.today ? ' open' : ''} data-coachline><summary><span class="avatar">K</span><span>Impuls von deinem Coach</span></summary>
+        <p style="white-space:pre-wrap">${esc(S.coach.daily)}</p><a class="btn sm" href="#coach">Antworten</a></details>`;
+    }
+    return `<section class="coachline"><span class="avatar">K</span><p>Noch kein Impuls für heute.</p><button class="btn sm" id="daily">Impuls holen</button></section>`;
   }
 
-  function vRoutines(list = S.routines) {
-    if (!list.length) return '<p class="muted small">Noch keine Routinen.</p>';
-    return `<ul class="list">${list.map((r) => `<li class="${r.done ? 'done' : ''}"><input type="checkbox" class="chk" data-routine="${r.id}" ${r.done ? 'checked' : ''} aria-label="${esc(r.title)}"><span class="t">${esc(r.title)}</span><span class="dot" style="background:${esc(area(r.area_id).color)}" title="${esc(area(r.area_id).name)}"></span></li>`).join('')}</ul>`;
+  function vRoutineStrip() {
+    if (!S.routines.length) return '';
+    const n = S.routines.filter((r) => r.done).length;
+    return `<section class="routines"><div class="row" style="justify-content:space-between"><h3>Routinen</h3><span class="muted small">${n} von ${S.routines.length}</span></div>
+      <div class="rchips">${S.routines.map((r) => `<button type="button" class="rchip${r.done ? ' on' : ''}" data-rtoggle="${r.id}" aria-pressed="${r.done}"><i style="--c:${esc(area(r.area_id).color)}"></i>${esc(r.title)}</button>`).join('')}</div></section>`;
+  }
+
+  function vWeekCard() {
+    const wd = dt(S.today).getDay();
+    if (!S.coach.enabled || (wd !== 0 && wd !== 1) || store.get('kompass-week') === S.week_start) return '';
+    return `<section class="card weekcard"><div><h3>Wochenplanung · 10 Min.</h3><p class="muted small" style="margin:4px 0 0">Einmal pro Woche mit dem Coach planen, statt jeden Tag neu zu entscheiden.</p></div>
+      <div class="row"><button class="btn pri sm" data-prompt="${esc(WEEK_PROMPT)}">Jetzt planen</button><button class="btn sm ghost" id="weekHide">Diese Woche nicht</button></div></section>`;
+  }
+
+  function vReflectionLine() {
+    if (new Date().getHours() < 17 || S.reflection) return '';
+    return `<section class="card soft"><h3 style="margin:0 0 8px">Was lief heute gut?</h3>
+      <form id="reflForm" class="one"><label for="reflText" class="sr">Was lief heute gut</label><input id="reflText" maxlength="500" placeholder="Eine Sache reicht."><button class="btn pri">Speichern</button></form></section>`;
+  }
+
+  function vJetzt() {
+    const c = S.checkin, r = rhythm();
+    const name = esc(S.user_name);
+    const title = !c || pending.redo
+      ? (r.back ? `Schön, dass du wieder da bist, ${name}.` : `${greet()}, ${name}.`)
+      : S.plan.some((a) => a.status === 'open') ? 'Eine Sache. Nur diese.' : `Gut gemacht, ${name}.`;
+    const sub = !c || pending.redo
+      ? (r.back ? 'Kein Aufholen, kein schlechtes Gewissen. Wir fangen mit einer Sache an.' : esc(longDate(S.today)))
+      : `${esc(longDate(S.today))} · Energie ${c.energy} von 5 · <button class="link" id="redoCheckin">ändern</button>`;
+    const head = `<header class="hello"><p class="muted">${sub}</p><h1>${title}</h1></header>`;
+    if (!c || pending.redo) return head + `<div class="now">${vQuickCheckin(r)}${vRoutineStrip()}</div>`;
+    return head + `<div class="now">${vHero()}${vCoachLine()}${vWeekCard()}${vRoutineStrip()}${vReflectionLine()}</div>`;
+  }
+
+  // ---------- views: more ----------
+  const ICON = {
+    kalender: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    parkplatz: '<path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/>',
+    bereiche: '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>',
+    konto: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+  };
+  function vMehr() {
+    const tiles = [
+      ['kalender', 'Kalender & Rückblick', 'Was war, was kommt, wie es dir ging'],
+      ['parkplatz', 'Gedanken-Parkplatz', S.inbox.length ? `${S.inbox.length} ${S.inbox.length === 1 ? 'Gedanke wartet' : 'Gedanken warten'}` : 'Leer. Dein Kopf ist frei.'],
+      ['bereiche', 'Lebensbereiche', 'Aufgaben, Routinen, Wochenziele'],
+      ['konto', 'Konto & Einstellungen', 'Profil, E-Mails, Coach, Darstellung'],
+    ];
+    return `<header class="hello"><h1>Mehr</h1><p class="muted">Alles, was du nicht jeden Tag brauchst.</p></header>
+      ${vInstallCard()}
+      <div class="tiles">${tiles.map(([k, t, d]) => `<a class="tile" href="#${k}"><span class="ti"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg></span>
+        <span><b>${t}</b><span class="muted small">${esc(d)}</span></span>${k === 'parkplatz' && S.inbox.length ? `<span class="badge">${S.inbox.length}</span>` : ''}</a>`).join('')}</div>
+      <section class="card soft"><h3 style="margin:0 0 6px">Dein Rhythmus</h3>${rhythmDots(rhythm())}
+        <p class="muted small" style="margin:8px 0 0">Da an ${rhythm().n} von 14 Tagen · Serie ${tage(S.streak.days)} · Rekord ${tage(S.streak.best)}</p></section>`;
+  }
+
+  function vParkplatz() {
+    return `<header class="hello"><a href="#mehr" class="muted small">‹ Mehr</a><h1>Gedanken-Parkplatz</h1><p class="muted">Einfälle landen hier, damit sie dich nicht aus dem Fokus holen.</p></header>${vInbox()}`;
   }
 
   function vInbox() {
-    return `<section class="card"><h2>Gedanken-Parkplatz</h2>
-      <form class="inline" id="parkForm"><label for="parkIn" class="sr">Gedanke parken</label><input id="parkIn" placeholder="Einfall? Hier ablegen." maxlength="255"><button class="btn pri">Parken</button></form>
+    return `<section class="card">
+      <form class="one" id="parkForm"><label for="parkIn" class="sr">Gedanke parken</label><input id="parkIn" placeholder="Einfall? Hier ablegen." maxlength="255"><button class="btn pri">Parken</button></form>
       ${S.inbox.length ? `<ul class="list" style="margin-top:10px">${S.inbox.map((i) => `<li><span class="t">${esc(i.text)}</span>
-        <span class="ctl"><select data-assign="${i.id}" aria-label="Lebensbereich zuordnen" style="max-width:150px;min-height:36px;padding:4px 8px;font-size:14px"><option value="">Zuordnen …</option>${areaOptions()}</select>
+        <span class="ctl"><button class="btn sm" data-inboxtoday="${i.id}">Heute</button><select data-assign="${i.id}" aria-label="Als Aufgabe in einen Lebensbereich" style="max-width:150px;min-height:36px;padding:4px 8px;font-size:14px"><option value="">Bereich …</option>${areaOptions()}</select>
         <button class="x" data-inboxdel="${i.id}" aria-label="Löschen">×</button></span></li>`).join('')}</ul>
         ${S.coach.enabled ? `<button class="btn sm" id="inboxSort" style="margin-top:10px">${pending.sort ? '<span class="spin"></span> Sortiert …' : 'Mit Coach sortieren'}</button>` : ''}` : '<p class="muted small" style="margin:10px 0 0">Leer. Dein Kopf ist frei.</p>'}
     </section>`;
@@ -198,9 +276,9 @@
     const r = S.reflection;
     return `<section class="card soft"><h2>Kurzer Tagesrückblick</h2>
       <p class="muted small" style="margin:-6px 0 10px">Eine Frage, eine Minute: Was lief heute gut?</p>
-      <form id="reflForm" class="form">
+      <form id="reflFormFull" class="form">
         <div class="pills" role="group" aria-label="Wie war der Tag">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-rating="${n}" aria-pressed="${(pending.rating ?? r?.rating) == n}">${['zäh', 'naja', 'okay', 'gut', 'super'][n - 1]}</button>`).join('')}</div>
-        <label for="reflText" class="sr">Was lief gut</label><textarea id="reflText" placeholder="Heute war gut, dass …">${esc(r?.text || '')}</textarea>
+        <label for="reflTextFull" class="sr">Was lief gut</label><textarea id="reflTextFull" placeholder="Heute war gut, dass …">${esc(r?.text || '')}</textarea>
         <div><button class="btn pri">Speichern</button></div>
       </form></section>`;
   }
@@ -211,25 +289,6 @@
       <div style="flex:1 1 240px"><h3>Kompass als App</h3><p class="muted small" style="margin:4px 0 0">${installEvt ? 'Ein Tipp auf dem Startbildschirm. Kein Browser, keine Anmeldung.' : 'Tippe unten auf das Teilen-Symbol und dann auf „Zum Home-Bildschirm“.'}</p></div>
       <div class="row">${installEvt ? '<button class="btn pri sm" data-install>Installieren</button>' : ''}<button class="btn sm ghost" id="installHide">Später</button></div>
     </section>`;
-  }
-
-  function vHeute() {
-    const c = S.checkin;
-    const chips = c ? `<div class="row">
-      <span class="chip ok">Energie ${c.energy} von 5</span>
-      ${c.mood ? `<span class="chip acc">Kopf: ${esc(c.mood)}</span>` : ''}
-      <button class="btn sm ghost" id="redoCheckin">Check-in ändern</button></div>` : '';
-    const head = `<header class="head"><div><p class="muted" style="margin:0">${esc(longDate(S.today))}</p>
-      <h1>${greet()}, ${esc(S.user_name)}. ${c ? 'Heute reichen drei Dinge.' : 'Wie geht es dir?'}</h1></div>${chips}</header>`;
-    if (!c || pending.redo) {
-      return head + vInstallCard() + vCheckin() + `<div class="grid2"><section class="card"><h2>Routinen heute</h2>${vRoutines()}</section>${vInbox()}</div>`;
-    }
-    const evening = new Date().getHours() >= 17;
-    return head + vInstallCard()
-      + `<div class="grid3">${vPlan()}${vCoachCard()}</div>`
-      + (evening ? vReflectionCard() : '')
-      + vAreasGrid()
-      + `<div class="grid2"><section class="card"><h2>Routinen heute</h2>${vRoutines()}</section>${vInbox()}</div>`;
   }
 
   // ---------- views: goals ----------
@@ -405,7 +464,7 @@
     if (!D) return `<section class="card" id="dayCard"><p class="muted" style="margin:0">${cal.loading ? '<span class="spin"></span> Lädt …' : 'Wähle einen Tag.'}</p></section>`;
     const c = D.checkin, future = key > S.today, canPlan = key >= S.today;
     const parts = [];
-    if (c) parts.push(`<div class="row"><span class="chip" style="background:${energyColor(c.energy)}26">Energie ${c.energy} von 5</span>${c.mood ? `<span class="chip acc">Kopf: ${esc(c.mood)}</span>` : ''}<span class="chip">${String(c.sleep).replace('.', ',')} Std. Schlaf</span></div>`);
+    if (c) parts.push(`<div class="row"><span class="chip" style="background:${energyColor(c.energy)}26">Energie ${c.energy} von 5</span>${c.mood ? `<span class="chip acc">Kopf: ${esc(c.mood)}</span>` : ''}${c.sleep !== null ? `<span class="chip">${String(c.sleep).replace('.', ',')} Std. Schlaf</span>` : ''}</div>`);
     else if (!future) parts.push(`<p class="muted small" style="margin:0">${key === S.today ? 'Noch kein Check-in heute.' : 'Kein Check-in an diesem Tag.'}</p>`);
     if (D.deadlines.length) parts.push(D.deadlines.map((g) => `<p style="margin:0"><span class="must">⚑ Frist:</span> <a href="#ziele/${g.id}">${esc(g.result)}</a></p>`).join(''));
     if (D.due.length) {
@@ -449,7 +508,7 @@
     }
     const days = [];
     for (let i = 13; i >= 0; i--) { const key = addDays(S.today, -i); days.push({ key, h: S.history.find((x) => x.day === key) }); }
-    return `<header class="head"><div><h1>Kalender</h1><p class="muted" style="margin:6px 0 0">Was war, was kommt. Muster erkennen, ohne dich zu bewerten.</p></div></header>
+    return `<header class="head"><div><a href="#mehr" class="muted small">‹ Mehr</a><h1>Kalender</h1><p class="muted" style="margin:6px 0 0">Was war, was kommt. Muster erkennen, ohne dich zu bewerten.</p></div></header>
       <div class="grid3">
         <section class="card span2">
           <div class="calhead"><button class="iconbtn" data-calnav="-1" aria-label="Voriger Monat">‹</button>
@@ -479,7 +538,7 @@
     const open = acts.filter((x) => x.status === 'open');
     const done = acts.filter((x) => x.status === 'done' && x.done_at >= S.week_start);
     const goalName = (id) => (S.goals.find((g) => g.id === id) || {}).result;
-    return `<header class="head"><div><p class="muted" style="margin:0">Lebensbereiche</p><h1>${esc(a.name)}</h1></div>
+    return `<header class="head"><div><a href="#mehr" class="muted small">‹ Mehr</a><h1>${esc(a.name)}</h1></div>
       <div class="row"><label for="target" class="small" style="margin:0">Wochenziel</label><select id="target" style="width:auto">${Array.from({ length: 14 }, (_, i) => i + 1).map((n) => `<option${n === a.weekly_target ? ' selected' : ''}>${n}</option>`).join('')}</select><span class="muted small">Haken pro Woche</span></div></header>
       <div class="tabs" role="group" aria-label="Bereich wählen">${S.areas.map((x) => `<button data-areatab="${x.id}" aria-pressed="${x.id === a.id}"><span class="dot" style="background:${esc(x.color)}"></span>${esc(x.name)} <span class="small" style="opacity:.7">${x.done_week}/${x.weekly_target}</span></button>`).join('')}</div>
 
@@ -523,7 +582,7 @@
       <div class="chat" id="chat">${msgs || '<div class="msg assistant">Hi! Was beschäftigt dich gerade? Du kannst mir auch einfach sagen, dass du nicht anfangen kannst. Dann finden wir zusammen den kleinsten Schritt.</div>'}
       ${pending.chat ? `<div class="msg user">${esc(pending.chat)}</div><div class="msg assistant"><span class="spin"></span></div>` : ''}</div>
       <form class="composer" id="chatForm"><label for="chatIn" class="sr">Nachricht</label><textarea id="chatIn" placeholder="Schreib deinem Coach …" maxlength="2000"></textarea><button class="btn pri" ${pending.chat ? 'disabled' : ''}>Senden</button></form>
-      <div class="row">${['Ich kann nicht anfangen.', 'Ich bin überfordert.', 'Was ist heute das Wichtigste?', 'Hilf mir, ein Ziel zu planen.'].map((t) => `<button class="btn sm" data-prompt="${esc(t)}">${esc(t)}</button>`).join('')}</div>`;
+      <div class="row"><button class="btn sm acc" data-prompt="${esc(WEEK_PROMPT)}">Woche planen · 10 Min.</button>${['Ich kann nicht anfangen.', 'Ich bin überfordert.', 'Was ist heute das Wichtigste?', 'Hilf mir, ein Ziel zu planen.'].map((t) => `<button class="btn sm" data-prompt="${esc(t)}">${esc(t)}</button>`).join('')}</div>`;
   }
 
   function coachSetupText() {
@@ -549,7 +608,7 @@
           <button class="x" data-udel="${u.id}" aria-label="${esc(u.name)} löschen">×</button></span>`}</li>`;
     }).join('');
     const cron = S.mail.last_cron ? `Letzter Lauf: ${esc(S.mail.last_cron.slice(0, 16).replace('T', ' '))}` : 'Der Server-Job für E-Mails ist noch nicht eingerichtet (siehe README → E-Mails).';
-    return `<header class="head"><div><h1>Konto &amp; Einstellungen</h1><p class="muted" style="margin:6px 0 0">Angemeldet als ${esc(me.name)}${me.role === 'admin' ? ' · Admin' : ''}</p></div></header>
+    return `<header class="head"><div><a href="#mehr" class="muted small">‹ Mehr</a><h1>Konto &amp; Einstellungen</h1><p class="muted" style="margin:6px 0 0">Angemeldet als ${esc(me.name)}${me.role === 'admin' ? ' · Admin' : ''}</p></div></header>
       <div class="grid2">
         <section class="card"><h2>Profil</h2><form id="meForm" class="form">
           <div><label for="meN">Name</label><input id="meN" value="${esc(me.name)}" maxlength="80" required></div>
@@ -608,15 +667,16 @@
     if (!S) return;
     const r = route();
     const key = r.name + '/' + (r.param || '');
-    document.querySelectorAll('[data-nav]').forEach((a) => { if (a.dataset.nav === r.name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-    const st = S.streak;
-    $('#streak').innerHTML = `<b>${FLAME}${tage(st.days)}</b>in Folge eingecheckt · ${st.jokers_left} Joker frei`;
-    $('#streakM').innerHTML = `${FLAME}${st.days}`;
-    $('#streakM').setAttribute('aria-label', `Serie: ${tage(st.days)}`);
+    const navName = SUBPAGES.includes(r.name) ? 'mehr' : r.name;
+    document.querySelectorAll('[data-nav]').forEach((a) => { if (a.dataset.nav === navName) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    const rh = rhythm();
+    $('#rhythm').innerHTML = `${rhythmDots(rh)}<span><b>${rh.n} von 14</b> Tagen da</span>`;
+    $('#rhythmM').innerHTML = `<b>${rh.n}</b> von 14`;
+    $('#rhythmM').setAttribute('aria-label', `Rhythmus: da an ${rh.n} von 14 Tagen`);
     const keepScroll = key === lastRoute ? window.scrollY : 0;
-    const kl = $('#kontoLink'); if (r.name === 'konto') kl.setAttribute('aria-current', 'page'); else kl.removeAttribute('aria-current');
     if (key !== lastRoute) pending.k = null;
-    view.innerHTML = r.name === 'konto' ? vKonto() : r.name === 'bereiche' ? vBereiche() : r.name === 'coach' ? vCoach() : r.name === 'kalender' ? vKalender() : r.name === 'ziele' ? vZiele(r.param) : vHeute();
+    const views = { konto: vKonto, bereiche: vBereiche, coach: vCoach, kalender: vKalender, mehr: vMehr, parkplatz: vParkplatz, ziele: () => vZiele(r.param), jetzt: vJetzt };
+    view.innerHTML = views[r.name]();
     if (r.name === 'coach') { const c = $('#chat'); if (c) c.lastElementChild?.scrollIntoView({ block: 'end' }); }
     else window.scrollTo(0, keepScroll);
     if (cal.scroll) { cal.scroll = false; if (window.innerWidth <= 960) $('#dayCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -632,19 +692,39 @@
       return;
     }
     const d = b.dataset;
-    if (d.energy) { ci.energy = +d.energy; render(); }
-    else if (d.mood) { ci.mood = ci.mood === d.mood ? '' : d.mood; render(); }
-    else if (b.id === 'ciSave') {
-      b.disabled = true;
-      const before = S.streak.days;
-      const r = await act('checkin.save', ci, 'Dein Tag steht.');
+    if (d.mood) { ci.mood = ci.mood === d.mood ? '' : d.mood; render(); }
+    else if (d.go) {
+      ci.energy = +d.go;
+      pending.ci = true; render();
+      const back = rhythm().back;
+      const r = await act('checkin.save', { ...ci, sleep: ci.sleep === '' ? null : +ci.sleep });
+      pending.ci = false;
       if (r) {
-        ci = null; pending.redo = false;
-        if (S.streak.days > before && MILESTONES.includes(S.streak.days)) setTimeout(() => toast(`${S.streak.days} Tage in Folge. Das ist echte Beständigkeit!`), 1500);
-        if (S.coach.enabled) { pending.daily = true; render(); await act('coach.daily', {}); pending.daily = false; render(); }
-      } else b.disabled = false;
+        ci = null; pending.redo = false; render();
+        toast(back ? 'Willkommen zurück. Eine Sache reicht.' : 'Dein Tag steht. Fang mit der ersten Sache an.');
+        if (S.coach.enabled && !S.coach.daily) { pending.daily = true; render(); await act('coach.daily', {}); pending.daily = false; render(); }
+      } else render();
     }
-    else if (b.id === 'redoCheckin') { const c = S.checkin; ci = { energy: +c.energy, mood: c.mood || '', sleep: +c.sleep, must: '', must_area: S.areas[0]?.id, must_minutes: 15 }; pending.redo = true; render(); }
+    else if (b.id === 'redoCheckin') { const c = S.checkin; ci = { energy: +c.energy, mood: c.mood || '', sleep: c.sleep ?? '', must: '', must_area: S.areas[0]?.id, must_minutes: 15 }; pending.redo = true; render(); }
+    else if (d.quickdone) { await act('action.done', { id: +d.quickdone }, cheer()); celebrate(); }
+    else if (d.split) {
+      pending.split = true; render();
+      try { await api('action.split', { id: +d.split }); toast('Kleiner gemacht. Fang mit diesem Schritt an.'); } catch (err) { toast(err.message); }
+      pending.split = false; render();
+    }
+    else if (d.later) {
+      const a = S.plan.find((x) => x.id === +d.later);
+      if (a && a.due && a.due <= S.today) await api('action.update', { id: a.id, due: addDays(S.today, 1) }).catch(() => null);
+      act('plan.remove', { id: +d.later }, a && a.due ? 'Auf morgen verschoben.' : 'Für heute weggelegt. Kein Problem.');
+    }
+    else if (d.first) act('plan.first', { id: +d.first });
+    else if (d.bonus) act('plan.add', { id: +d.bonus }).then(() => act('plan.first', { id: +d.bonus }));
+    else if (d.rtoggle) act('routine.toggle', { id: +d.rtoggle });
+    else if (d.inboxtoday) {
+      const i = S.inbox.find((x) => x.id === +d.inboxtoday);
+      if (i && await api('action.add', { area_id: S.areas[0]?.id, title: i.text, minutes: 10, today: true }).catch((err) => { toast(err.message); return null; })) act('inbox.delete', { id: i.id }, 'Steht jetzt in deinem Plan für heute.');
+    }
+    else if (b.id === 'weekHide') { store.set('kompass-week', S.week_start); render(); }
     else if (b.id === 'regen') act('plan.regen', {}, 'Neuer Vorschlag.');
     else if (b.id === 'addPlanBtn') act('plan.add', { id: +$('#addPlan').value });
     else if (d.unplan) act('plan.remove', { id: +d.unplan });
@@ -659,7 +739,7 @@
     else if (d.inboxdel) act('inbox.delete', { id: +d.inboxdel });
     else if (b.id === 'inboxSort') { pending.sort = true; render(); const r = await act('inbox.sort', {}); pending.sort = false; render(); if (r) toast(r.sorted ? `${r.sorted} Notizen als Aktionen einsortiert.` : 'Nichts davon ist eine Aufgabe.'); }
     else if (d.rating) { pending.rating = +d.rating; render(); }
-    else if (d.prompt) sendChat(d.prompt);
+    else if (d.prompt) { if (route().name !== 'coach') location.hash = 'coach'; sendChat(d.prompt); }
     // install
     else if (d.install !== undefined) promptInstall();
     else if (b.id === 'installHide') { store.set('kompass-install-hide', '1'); render(); }
@@ -709,7 +789,7 @@
     else if (d.assign && t.value) act('inbox.assign', { id: +d.assign, area_id: +t.value }, 'Als Aktion angelegt.');
     else if (d.pref) act('me.prefs', { [d.pref]: t.type === 'checkbox' ? t.checked : t.value }, 'Gespeichert.');
     else if (t.id === 'target') act('area.update', { id: areaSel, weekly_target: +t.value });
-    else if (t.id === 'ciSleep') ci.sleep = +t.value;
+    else if (t.id === 'ciSleep') ci.sleep = t.value;
     else if (t.id === 'ciArea') ci.must_area = +t.value;
     else if (t.id === 'ciMin') ci.must_minutes = +t.value;
   });
@@ -732,7 +812,8 @@
   view.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
-    if (f.id === 'parkForm') { const v = $('#parkIn').value.trim(); if (v) act('inbox.add', { text: v }, 'Geparkt. Zurück zum Plan.'); }
+    if (f.id === 'parkForm') { const v = $('#parkIn').value.trim(); if (v) act('inbox.add', { text: v }, 'Geparkt.'); }
+    else if (f.id === 'oneThing') { const v = $('#oneIn').value.trim(); if (v) act('action.add', { area_id: S.areas[0]?.id, title: v, minutes: 15, today: true, first: true }, 'Steht. Jetzt nur noch starten.'); }
     else if (f.id === 'coachQuick') { const v = $('#cq').value.trim(); if (v) { location.hash = 'coach'; sendChat(v); } }
     else if (f.id === 'chatForm') { const v = $('#chatIn').value.trim(); if (v) sendChat(v); }
     else if (f.id === 'actForm') {
@@ -754,11 +835,18 @@
     else if (f.id === 'pwForm') kAct('pw', 'me.password', { current: $('#pwC').value, password: $('#pwN').value }, 'Passwort geändert.');
     else if (f.id === 'inviteForm') kAct('users', 'user.invite', { name: $('#iN').value, email: $('#iE').value, role: $('#iA').checked ? 'admin' : 'user' });
     else if (f.id === 'routForm') { const v = $('#rT').value.trim(); if (v) act('routine.add', { area_id: areaSel, title: v }); }
-    else if (f.id === 'reflForm') {
-      const r = await act('reflection.save', { rating: pending.rating ?? S.reflection?.rating ?? 3, text: $('#reflText').value }, 'Gespeichert. Gut gemacht heute.');
+    else if (f.id === 'reflForm') { const v = $('#reflText').value.trim(); if (v) act('reflection.save', { rating: 4, text: v }, 'Gespeichert. Gut gemacht heute.'); }
+    else if (f.id === 'reflFormFull') {
+      const r = await act('reflection.save', { rating: pending.rating ?? S.reflection?.rating ?? 3, text: $('#reflTextFull').value }, 'Gespeichert. Gut gemacht heute.');
       if (r) pending.rating = undefined;
     }
   });
+
+  function celebrate() {
+    pending.win = true; render();
+    if (navigator.vibrate) navigator.vibrate(30);
+    setTimeout(() => { pending.win = false; }, 900);
+  }
 
   async function sendChat(text) {
     pending.chat = text;
@@ -791,10 +879,10 @@
     F.el.innerHTML = `<div class="in">
       <div class="top"><button class="link" id="fClose" style="color:inherit">‹ Zurück</button><span>${idx >= 0 ? `Schritt ${idx + 1} von ${S.plan.length}` : 'Fokus'}</span></div>
       <div><div style="color:${esc(ar.color)};font-weight:600;font-size:14px">${esc(ar.name)}${a.must ? ' · Must' : ''}</div><h1>${esc(a.title)}</h1></div>
-      <div class="ring"><svg viewBox="0 0 240 240" aria-hidden="true"><circle cx="120" cy="120" r="104" fill="none" stroke="var(--pl-line)" stroke-width="16"/><circle id="fArc" cx="120" cy="120" r="104" fill="none" stroke="#ff6b4a" stroke-width="16" stroke-linecap="round" stroke-dasharray="653.5" stroke-dashoffset="0"/></svg>
-        <div class="c"><b id="fClock">0:00</b><span id="fSub" style="color:var(--pl-mute);font-size:14px">von ${a.minutes} Min.</span></div></div>
+      <div class="ring"><svg viewBox="0 0 240 240" aria-hidden="true"><circle cx="120" cy="120" r="104" fill="none" stroke="var(--hero-line)" stroke-width="16"/><circle id="fArc" cx="120" cy="120" r="104" fill="none" stroke="#ff6b4a" stroke-width="16" stroke-linecap="round" stroke-dasharray="653.5" stroke-dashoffset="0"/></svg>
+        <div class="c"><b id="fClock">0:00</b><span id="fSub" style="color:var(--hero-mute);font-size:14px">von ${a.minutes} Min.</span></div></div>
       <div class="acts"><button class="btn ok" id="fDone">Erledigt</button><button class="btn" id="fSplit">Zu groß</button><button class="btn" id="fPause">Pausieren</button></div>
-      <p id="fHint" style="margin:0;text-align:center;color:var(--pl-mute)">Nur dieser eine Schritt. Alles andere wartet.</p>
+      <p id="fHint" style="margin:0;text-align:center;color:var(--hero-mute)">Nur dieser eine Schritt. Alles andere wartet.</p>
       <form class="park" id="fPark"><label for="fParkIn" class="sr">Gedanke parken</label><input id="fParkIn" placeholder="Abgelenkt? Gedanke hier parken" maxlength="255"><button class="btn">Parken</button></form>
     </div>`;
   }
@@ -835,9 +923,9 @@
     if (b.id === 'fClose') closeFocus();
     else if (b.id === 'fDone') {
       closeFocus();
+      if (route().name !== 'jetzt') location.hash = 'jetzt';
       await act('action.done', { id: F.id }, cheer());
-      const next = S.plan.find((x) => x.status === 'open');
-      if (next) setTimeout(() => toast(`Als Nächstes: ${next.title}. Oder erst Pause.`), 2000);
+      celebrate();
     }
     else if (b.id === 'fPause') {
       if (F.paused) { F.end = Date.now() + F.left * 1000; F.paused = false; b.textContent = 'Pausieren'; }
@@ -862,13 +950,38 @@
     api('inbox.add', { text: v }).then(() => { $('#fParkIn').value = ''; toast('Geparkt. Weiter im Fokus.'); }).catch((err) => toast(err.message));
   });
 
+  // ---------- capture: one field, from anywhere ----------
+  const cap = $('#cap');
+  function openCapture() {
+    if (!S) return;
+    $('#capIn').value = '';
+    if (cap.showModal) cap.showModal(); else cap.setAttribute('open', '');
+    setTimeout(() => $('#capIn').focus(), 30);
+  }
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-capture]')) { e.preventDefault(); openCapture(); }
+  });
+  cap.addEventListener('click', (e) => { if (e.target === cap || e.target.closest('#capClose')) cap.close(); });
+  cap.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = $('#capIn').value.trim();
+    if (!v) { $('#capIn').focus(); return; }
+    const today = e.submitter && e.submitter.value === 'today';
+    cap.close();
+    if (today) act('action.add', { area_id: S.areas[0]?.id, title: v, minutes: 10, today: true }, 'Steht in deinem Plan für heute.');
+    else act('inbox.add', { text: v }, 'Geparkt. Dein Kopf ist frei.');
+  });
+  view.addEventListener('toggle', (e) => {
+    if (e.target.matches && e.target.matches('[data-coachline]')) store.set('kompass-coach-open', e.target.open ? S.today : '');
+  }, true);
+
   // ---------- theme and install ----------
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   const theme = () => store.get('kompass-theme') || 'light';
   function applyTheme(t) {
     document.documentElement.setAttribute('data-theme', t);
     const dark = t === 'dark' || (t === 'system' && mq.matches);
-    $('meta[name="theme-color"]').setAttribute('content', dark ? '#0e1513' : '#ffffff');
+    $('meta[name="theme-color"]').setAttribute('content', dark ? '#121320' : '#f6f4ef');
   }
   mq.addEventListener?.('change', () => applyTheme(theme()));
 

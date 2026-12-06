@@ -145,7 +145,7 @@ function mail_morning(array $u): array
     $tip = mail_coach_line($u, 'morning') ?? mail_tip();
     $blocks[] = '<div style="background:#fff1ec;border-radius:12px;padding:14px 16px;margin:6px 0 0"><b style="color:#a8401f">Impuls für heute</b><br>' . h($tip) . '</div>';
     $subject = $st['days'] >= 2 ? "Tag " . ($st['days'] + 1) . " wartet, $name 🔥" : "Guten Morgen, $name – dein Tag in 3 Schritten";
-    return [$subject, mail_layout("Guten Morgen, $name.", $blocks, ['Jetzt einchecken (30 Sek.)', base_url() . '#heute'])];
+    return [$subject, mail_layout("Guten Morgen, $name.", $blocks, ['Jetzt einchecken (30 Sek.)', base_url() . '#jetzt'])];
 }
 
 /** Evening mail: rescue the streak if there was no check-in, otherwise a short review prompt. */
@@ -163,7 +163,7 @@ function mail_evening(array $u): ?array
             mail_p("Deine Serie steht bei <b>{$st['days']} " . ($st['days'] === 1 ? 'Tag' : 'Tagen') . '</b>. Ein Check-in reicht, um sie zu halten – auch jetzt am Abend.'),
             mail_p($st['jokers_left'] > 0 ? "Falls heute einfach nicht geht: Du hast noch {$st['jokers_left']} Joker diese Woche. Kein schlechtes Gewissen." : 'Kein Druck. Morgen ist ein neuer Tag.', 'color:#5a6a64'),
         ];
-        return ["🔥 Deine Serie wartet, $name", mail_layout('30 Sekunden für deine Serie', $blocks, ['Schnell einchecken', base_url() . '#heute'])];
+        return ["🔥 Deine Serie wartet, $name", mail_layout('30 Sekunden für deine Serie', $blocks, ['Schnell einchecken', base_url() . '#jetzt'])];
     }
     if (val('SELECT COUNT(*) FROM reflections WHERE user_id = ? AND day = ?', [uid(), $day])) {
         return null;

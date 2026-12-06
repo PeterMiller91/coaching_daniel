@@ -104,7 +104,7 @@ try {
         case 'checkin.save':
             $energy = int_in($in, 'energy', 1, 5, 3);
             $mood = str_in($in, 'mood', 30);
-            $sleep = max(0, min(14, (float) ($in['sleep'] ?? 7)));
+            $sleep = isset($in['sleep']) && $in['sleep'] !== '' ? max(0, min(14, (float) $in['sleep'])) : null;
             $must = str_in($in, 'must');
             q('DELETE FROM checkins WHERE user_id = ? AND day = ?', [$me, $day]);
             q('INSERT INTO checkins (user_id, day, energy, mood, sleep, must_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [$me, $day, $energy, $mood, $sleep, $must, $now]);
@@ -130,6 +130,14 @@ try {
             }
             break;
 
+        case 'plan.first':
+            // Puts one planned action at the front, so it is the one "Jetzt" shows.
+            $id = (int) own('actions', (int) ($in['id'] ?? 0), 'Aktion')['id'];
+            $min = (int) val('SELECT COALESCE(MIN(sort), 0) FROM day_plan WHERE user_id = ? AND day = ?', [$me, $day]);
+            q('DELETE FROM day_plan WHERE user_id = ? AND day = ? AND action_id = ?', [$me, $day, $id]);
+            q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, ?)', [$me, $day, $id, $min - 1]);
+            break;
+
         case 'plan.remove':
             q('DELETE FROM day_plan WHERE user_id = ? AND day = ? AND action_id = ?', [$me, $day, (int) ($in['id'] ?? 0)]);
             break;
@@ -146,7 +154,8 @@ try {
             ]);
             $newId = insert_id();
             if (!empty($in['today'])) {
-                q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, 99)', [$me, $day, $newId]);
+                $sort = empty($in['first']) ? 99 : (int) val('SELECT COALESCE(MIN(sort), 0) FROM day_plan WHERE user_id = ? AND day = ?', [$me, $day]) - 1;
+                q('INSERT INTO day_plan (user_id, day, action_id, sort) VALUES (?, ?, ?, ?)', [$me, $day, $newId, $sort]);
             } else {
                 plan_if_today($newId, $due);
             }

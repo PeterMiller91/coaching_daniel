@@ -1,6 +1,6 @@
 // Kompass service worker: makes the app installable and shows a friendly page when offline.
 // Your data is never cached here; it always comes fresh from the server.
-const CACHE = 'kompass-v3';
+const CACHE = 'kompass-v4';
 const SHELL = ['offline.html', 'assets/icon.svg', 'assets/icon-192.png'];
 
 self.addEventListener('install', (e) => {
